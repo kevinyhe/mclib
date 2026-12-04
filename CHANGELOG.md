@@ -58,6 +58,13 @@ needs its `override_cascade_55w` and the frame size and weight options of
 - Path planner: the four-motor cascade drive's label no longer ends in
   ", 14 lb". The export's header still names the weight.
 
+### Fixed
+
+- CI and the release build: the PROS CLI stopped on start with
+  `ImportError: cannot import name 'configure_scope' from 'sentry_sdk'`,
+  because pip installed sentry-sdk 3. Both workflows now install
+  `sentry-sdk<3`.
+
 ## 0.4.4
 
 Update vexsim for the path planner: `git -C ../vexsim pull`. The planner

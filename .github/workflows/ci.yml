@@ -176,7 +176,9 @@ jobs:
 
       - name: Install the PROS CLI
         run: |
-          pip install pros-cli
+          # pros-cli 3.5.6 imports sentry_sdk.configure_scope, which
+          # sentry-sdk 3 removed.
+          pip install pros-cli "sentry-sdk<3"
           # pros-cli 3.5.6 cannot find its own version on modern Pythons
           # because pkg_resources is gone. Its first lookup is a `version`
           # file next to the package, so write one.
