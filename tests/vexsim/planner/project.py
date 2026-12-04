@@ -254,8 +254,8 @@ STEP_TYPES = {
                                "roller turns as far as you set while the drive pushes the robot back onto the "
                                "wall, then stops. Each flap turns the Toggle one face, its top toward the wall. "
                                "On red's wall one face from yellow is blue and two are red; on blue's wall, red "
-                               "then blue. With the claw on the back the roller is on the front: drive forward "
-                               "onto the wall, and the drive pushes forward.",
+                               "then blue. A robot with its roller on the front drives forward onto the wall, "
+                               "and the drive pushes forward.",
                    fields=["roller_deg", "roller_volts", "press_volts"],
                    defaults=dict(roller_deg=470, roller_volts=12, press_volts=3, timeout_ms=2000)),
     "wait": dict(label="Wait", call="pros::delay()", still=True, timed_by="wait_ms",
