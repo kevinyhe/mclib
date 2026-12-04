@@ -55,6 +55,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: kevinyhe/vexsim
+          ref: customizable-override-robot
           path: vexsim
 
       - uses: actions/setup-python@v5
@@ -94,6 +95,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: kevinyhe/vexsim
+          ref: customizable-override-robot
           path: vexsim
 
       - uses: actions/setup-python@v5
