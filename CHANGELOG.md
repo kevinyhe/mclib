@@ -3,7 +3,7 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow
 [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 0.4.5
 
 Update vexsim for the path planner: `git -C ../vexsim pull`. The planner
 needs its `override_cascade_55w` and the frame size and weight options of

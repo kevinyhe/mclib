@@ -19,7 +19,7 @@ Download `mclib@<version>.zip` from the
 project:
 
 ```sh
-pros c fetch mclib@0.4.4.zip
+pros c fetch mclib@0.4.5.zip
 pros c apply mclib
 ```
 
