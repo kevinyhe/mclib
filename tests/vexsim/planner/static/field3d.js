@@ -391,7 +391,7 @@ function pieceColor(part, stageShares) {
 // toward the middle as the claw closes, and a roller piece around each of
 // its hinges.
 function buildRobot(lengthIn, widthIn) {
-  const shape = drawing.robot;
+  const shape = robotShape.shape;
   const group = new THREE.Group();
   const frame = shape.frame;
   const bumpers = extruded(frame.outline, frame.bottom, frame.top, COLORS.robot, frame.bumper_inside);
@@ -408,7 +408,7 @@ function buildRobot(lengthIn, widthIn) {
     pieces.push({ part, mesh });
   }
   scene.add(group);
-  return { group, lengthIn, widthIn, frame: [bumpers, inside], pieces };
+  return { group, lengthIn, widthIn, shapeKey: robotShape.key, frame: [bumpers, inside], pieces };
 }
 
 // Turns `degrees` about a hinge across the robot. Positive takes what is
@@ -420,8 +420,12 @@ function hingeTurn(hinge, degrees) {
     .multiply(new THREE.Matrix4().makeTranslation(-pivot.x, -pivot.y, -pivot.z));
 }
 
+// The pieces are drawn with the claw ahead. With the claw on the robot's
+// back, the robot's heading points its roller's end, so the drawing is
+// turned half a turn.
 function poseRobot(frame) {
-  const claw = drawing.robot.claw;
+  const claw = robotShape.shape.claw;
+  const clawHeading = frame.true_heading + (robotShape.claw_end === "back" ? 180 : 0);
   const closing = (claw.open_gap_in - frame.claw_gap_in) / 2;
   const stageRises = [0, ...frame.stage_rises_in];
   const turns = { roller: frame.roller_deg, ...frame.flap_bends_deg };
@@ -430,7 +434,7 @@ function poseRobot(frame) {
     for (const hinge of part.hinges) mesh.matrix.multiply(hingeTurn(hinge, turns[hinge.name]));
   }
   robot.group.position.copy(at(frame.true_x, frame.true_y, 0));
-  robot.group.rotation.y = -frame.true_heading * Math.PI / 180;
+  robot.group.rotation.y = -clawHeading * Math.PI / 180;
 }
 
 // Each drawn piece's box in the robot frame, inches, as posed now.
@@ -491,7 +495,8 @@ function showFrame(frame, pieces, playing, live, others) {
     tellParent({ type: "mclib-vexsim-applied", t: null, robot: null, available: false, reason: "no recorded frame" });
     return;
   }
-  if (!robot || robot.lengthIn !== frame.body_length_in || robot.widthIn !== frame.body_width_in) {
+  if (!robotShape) throw new Error("the planner sent a frame before the robot's drawing");
+  if (!robot || robot.shapeKey !== robotShape.key || robot.lengthIn !== frame.body_length_in || robot.widthIn !== frame.body_width_in) {
     if (robot) scene.remove(robot.group);
     robot = buildRobot(frame.body_length_in, frame.body_width_in);
   }
@@ -511,6 +516,8 @@ function showFrame(frame, pieces, playing, live, others) {
 }
 
 let drawing = null;
+// The cascade robot's drawing on the shown run's frame, and which end its claw is on, from the page.
+let robotShape = null;
 let dragging = null;
 renderer.domElement.addEventListener("pointerdown", (event) => {
   dragging = { x: event.clientX, y: event.clientY };
@@ -541,6 +548,7 @@ addEventListener("error", (event) => tellParent({ type: "mclib-vexsim-error", me
 addEventListener("message", (event) => {
   if (event.origin !== location.origin || event.source !== parent || !drawing) return;
   const data = event.data;
+  if (data?.type === "mclib-vexsim-robot") robotShape = { key: data.key, shape: data.shape, claw_end: data.claw_end };
   if (data?.type === "mclib-vexsim-frame") showFrame(data.frame, data.pieces, data.playing, data.live, data.others);
   if (data?.type === "mclib-vexsim-view" && Object.values(VIEWS).includes(data.view)) setView(data.view);
 });

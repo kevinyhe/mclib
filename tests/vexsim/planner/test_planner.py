@@ -22,9 +22,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 from export_cpp import export, exported_helpers  # noqa: E402
-from project import (ACTION_TIMES, CLAW_PRESETS, DEFAULT_PROJECT, HEADING_SOURCES, LIFT_PRESETS,  # noqa: E402
-                     LIMITS, OTHER_ROBOT_ROLES, PRELOADS, PRESETS, STEP_TYPES, TRACKING, TRACTION, ProjectError,
-                     carries_speed, config, default_project, step_time_limit, strict_json, validate_project)
+from project import (ACTION_TIMES, CLAW_PRESETS, DEFAULT_PROJECT, FRAME_PRESETS, HEADING_SOURCES,  # noqa: E402
+                     LIFT_PRESETS, LIMITS, OTHER_ROBOT_ROLES, PRELOADS, PRESETS, ROBOT_FRAME, STEP_TYPES, TRACKING,
+                     TRACTION, ProjectError, carries_speed, config, default_project, frame_options, measurement_name,
+                     robot_label, step_time_limit, strict_json, track_width_in, validate_project)
 
 VEXSIM = Path(os.environ.get("VEXSIM_PATH", ROOT.parent / "vexsim")).resolve()
 
@@ -217,6 +218,67 @@ class ProjectTests(unittest.TestCase):
         robot = validate_project(dict(override, other_robots=[partner]))["other_robots"][0]
         self.assertEqual(robot, dict(partner, drive="four_motor_450", traction="none", path=[], length_in=18, width_in=18,
                                      height_in=18, mass_lb=15, volts=6, start_ms=0))
+
+    def test_the_robots_frame_weight_and_claw_end_are_checked(self):
+        def cascade(**robot):
+            return dict(field="override", robot=dict(preset="override_cascade_55w", **robot))
+
+        cases = [
+            (cascade(length_in=11.75), "Robot: Frame length must be between 12 and 18 in, not 11.75"),
+            (cascade(width_in=18.25), "Robot: Frame width must be between 11 and 18 in, not 18.25"),
+            (cascade(mass_lb=10), "Robot: Weight must be between 11 and 20 lb, not 10"),
+            (cascade(mass_lb="heavy"), "Robot: Weight must be a number"),
+            (cascade(claw_end="side"), "Robot claw end must be one of: front, back"),
+            (cascade(wheel_in=2.75), "Robot has fields the planner does not know: wheel_in"),
+            (dict(field="override", robot=dict(preset="six_motor_55w", width_in=14, mass_lb=16)),
+             "Robot: only the Override cascade robot takes another frame width or weight. Choose one of its "
+             "drivetrains (override_cascade, override_cascade_55w), or leave length_in, width_in, mass_lb out"),
+            (dict(robot=dict(claw_end="back")),
+             "The claw on the back needs the Override field: only the Override robot has a claw"),
+        ]
+        for raw, message in cases:
+            with self.subTest(message), self.assertRaisesRegex(ValueError, re.escape(message)):
+                validate_project(raw)
+        for corner in (dict(length_in=12, width_in=11, mass_lb=11), dict(length_in=18, width_in=18, mass_lb=20)):
+            self.assertEqual({key: validate_project(cascade(**corner))["robot"][key] for key in corner}, corner)
+        self.assertEqual(validate_project(dict(field="override", robot=dict(preset="six_motor_55w", claw_end="back")))
+                         ["robot"]["claw_end"], "back")
+
+    def test_a_file_from_before_the_robot_had_a_frame_gets_the_owners_frame_and_the_claw_on_the_front(self):
+        robot = validate_project(dict(field="override", robot=dict(preset="override_cascade")))["robot"]
+        self.assertEqual({key: robot[key] for key in ("length_in", "width_in", "mass_lb", "claw_end")},
+                         dict(length_in=15, width_in=12.5, mass_lb=14, claw_end="front"))
+
+    def test_the_robot_is_named_with_what_was_changed_on_it(self):
+        def label(**robot):
+            return robot_label(validate_project(dict(field="override", robot=robot))["robot"])
+
+        self.assertEqual(label(preset="override_cascade"),
+                         "Override cascade robot: 4 motors, 450 RPM, 2.75 in wheels, 14 lb")
+        self.assertEqual(label(preset="override_cascade_55w", length_in=16, width_in=13.5, mass_lb=15.25,
+                               claw_end="back"),
+                         "Override cascade robot, 55 W: four 11 W and two 5.5 W, 450 RPM, 2.75 in wheels, 15.25 lb, "
+                         "16 x 13.5 in frame, claw on the back")
+        self.assertEqual(label(preset="six_motor_450"), PRESETS["six_motor_450"]["label"])
+
+    def test_the_track_width_follows_the_cascade_robots_frame(self):
+        def track(**robot):
+            return track_width_in(validate_project(dict(field="override", robot=robot))["robot"])
+
+        self.assertEqual(track(preset="override_cascade"), PRESETS["override_cascade"]["track_width_in"])
+        self.assertEqual(track(preset="override_cascade_55w", width_in=14), 13)
+        self.assertEqual(track(preset="six_motor_450"), PRESETS["six_motor_450"]["track_width_in"])
+
+    def test_a_robot_is_measured_again_only_for_what_changes_its_drive(self):
+        def name(**robot):
+            return measurement_name(validate_project(dict(field="override", robot=robot))["robot"])
+
+        self.assertEqual(name(preset="six_motor_450", tracking="two"), "six_motor_450-none-two")
+        self.assertEqual(name(preset="override_cascade", tracking="horizontal"),
+                         "override_cascade-none-horizontal-15-12.5-14")
+        resized = dict(preset="override_cascade_55w", tracking="drive", length_in=16, width_in=13.5, mass_lb=15.25)
+        self.assertEqual(name(**resized), "override_cascade_55w-none-drive-16-13.5-15.25")
+        self.assertEqual(name(**resized, claw_end="back", heading_source="encoders"), name(**resized))
 
     def test_errors_name_the_step_and_the_field(self):
         cases = [
@@ -535,6 +597,27 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(routine.count("cascade_rig.finishActions();"), 3)
         self.compile(exported)
 
+    def test_a_claw_on_the_back_exports_the_roller_on_the_front_and_names_the_robot(self):
+        back = validate_project(example("override_55w_claw_on_back"))
+        front = validate_project(dict(example("override_55w_claw_on_back"), robot=dict(back["robot"], claw_end="front")))
+        robot = ("Override cascade robot, 55 W: four 11 W and two 5.5 W, 450 RPM, 2.75 in wheels, 15 lb, "
+                 "16 x 13.5 in frame")
+        exported = export(back, self.SETTINGS)
+        self.assertIn("  cascade_rig.spinRoller(*drive, 470, 12, 2, 2000, cascade::RollerEnd::Front);\n",
+                      self.routine(exported))
+        self.assertIn(f"// Simulated on: {robot}, claw on the back; one sideways tracking wheel, drive encoders "
+                      "forward.\n", self.routine(exported))
+        self.assertIn("// when the program starts.\n// The claw is on the back of the robot and the roller on its "
+                      "front: the drive's\n// forward is toward the roller.\n", self.code(exported)[self.CASCADE])
+        self.compile(exported)
+        with_a_path = validate_project(dict(back, steps=[*back["steps"], path_step([(0, -40)], reverse=(0,))]))
+        self.assertIn(f"// {robot}, claw on the back.\n", self.code(export(with_a_path, self.SETTINGS))[self.DRIVE])
+        exported = export(front, self.SETTINGS)
+        self.assertIn("  cascade_rig.spinRoller(*drive, 470, 12, 2, 2000);\n", self.routine(exported))
+        self.assertIn(f"// Simulated on: {robot}; one sideways", self.routine(exported))
+        self.assertNotIn("The claw is on the back", self.code(exported)[self.CASCADE])
+        self.compile(exported)
+
     def test_the_exported_lift_presets_are_the_planner_heights(self):
         from mechanisms import LIFT_HEIGHTS_IN
         helpers = exported_helpers("cascade_helpers.hpp")
@@ -567,6 +650,28 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(exported["drive_numbers"], "placeholders")
         self.assertIn("kS, kV and the track width are placeholders.", self.code(exported)[self.DRIVE])
         self.compile(exported)
+
+    def test_the_routine_file_ends_with_the_settings_line_import_cpp_reads(self):
+        project = self.every_step()
+        planned = dict(self.PLAN, states=[[0.0] * 9] * 400, sections=[dict(index=0)])
+        plans = [planned if step["type"] == "path" else None for step in project["steps"]]
+        lines = self.routine(export(project, self.SETTINGS, plans)).split("\n")
+        self.assertEqual(lines[-8:-2], [
+            "}", "",
+            "// The line below is for Import C++ in the mclib path planner. Import C++ reads",
+            "// the steps from the code above. From this line it reads what the code does not",
+            "// say: the simulated robot, the field, the conditions and which values are",
+            "// automatic. Do not edit it by hand."])
+        mark = "// mclib-path-planner: "
+        held = dict(top_speed_ips=87, project=project,
+                    plans=[self.PLAN if step["type"] == "path" else None for step in project["steps"]])
+        self.assertEqual(lines[-2:], [mark + json.dumps(held, separators=(",", ":")), ""])
+        self.assertEqual(sum(mark in line for line in lines), 1)
+        code = self.code(export(project, self.SETTINGS, plans))
+        self.assertEqual([path for path, text in code.items() if mark in text],
+                         ["src/autons/path_turn_boomerang_and_wall_reset.cpp"])
+        unplanned = self.routine(export(project)).split("\n")
+        self.assertEqual(strict_json(unplanned[-2][len(mark):]), dict(top_speed_ips=60, project=project, plans=None))
 
 
 @unittest.skipUnless((VEXSIM / "vexsim/sim.py").is_file(), f"no vexsim checkout at {VEXSIM}")
@@ -645,6 +750,34 @@ class FieldDrawingTests(unittest.TestCase):
             self.assertEqual((preload["forward_in"], preload["left_in"]), (robot["claw"]["middle_ahead_in"], 0.0))
             self.assertAlmostEqual(preload["up_in"], flange_on_the_bottom_bands, delta=1e-4)
             self.assertEqual(preload["axis"], [0.0, 0.0, axis_up])
+
+    def test_the_3d_robot_follows_its_frame_with_the_claw_at_one_end_and_the_roller_at_the_other(self):
+        from fields import cascade_drawing, drawings
+        owners = drawings(VEXSIM)["override"]["robot"]
+        self.assertEqual(cascade_drawing("override_cascade", length_in=15, width_in=12.5), owners)
+        self.assertEqual(cascade_drawing("override_cascade_55w"), owners)
+        resized = cascade_drawing("override_cascade_55w", length_in=17, width_in=14)
+
+        def frame_edges(drawing):
+            outline = drawing["frame"]["outline"]
+            return [edge(point[axis] for point in outline) for axis in (0, 1) for edge in (min, max)]
+
+        def roller_from_the_back(drawing):
+            hinge = next(part["hinges"][0] for part in drawing["parts"] if part["hinges"])
+            return round(hinge["forward_in"] - frame_edges(drawing)[0], 4)
+
+        def roller_posts(drawing):
+            return sorted((part["right"], part["left"]) for part in drawing["parts"] if part["name"] == "roller post")
+
+        self.assertEqual(frame_edges(owners), [-7.5, 7.5, -6.25, 6.25])
+        self.assertEqual(frame_edges(resized), [-8.5, 8.5, -7.0, 7.0])
+        self.assertEqual((owners["claw"]["middle_ahead_in"], resized["claw"]["middle_ahead_in"]), (5.63, 6.63))
+        self.assertEqual(resized["preloads"]["yellow"]["forward_in"], 6.63)
+        self.assertEqual((roller_from_the_back(owners), roller_from_the_back(resized)), (1.75, 1.75))
+        self.assertEqual(roller_posts(owners), [(-4.75, -4.25), (4.25, 4.75)])
+        self.assertEqual(roller_posts(resized), [(-5.5, -5.0), (5.0, 5.5)])
+        self.assertEqual(max(part["top"] for part in resized["parts"]), max(part["top"] for part in owners["parts"]))
+        self.assertEqual([part["key"] for part in resized["parts"]], [part["key"] for part in owners["parts"]])
 
     def test_each_3d_piece_moves_onto_vexsims_piece_with_the_lift_down_and_up(self):
         from fields import drawings
@@ -809,6 +942,42 @@ class MatchesVexsimTests(unittest.TestCase):
                 chassis = presets.get(name)
                 watts = sum(motor.spec.peak_power_rating for unit in chassis.wheel_units for motor in unit.motors)
                 self.assertEqual(preset["drive_watts"], watts)
+
+    def test_the_cascade_presets_are_vexsims_frame_wheels_and_track(self):
+        from vexsim import presets
+        from vexsim.units import INCH
+        for name in FRAME_PRESETS:
+            for frame in (frame_options(validate_project(dict(field="override", robot=dict(preset=name)))["robot"]),
+                          dict(length_in=17, width_in=14, mass_lb=16.5)):
+                with self.subTest(name, frame=frame):
+                    chassis = presets.get(name, **frame)
+                    robot = validate_project(dict(field="override", robot=dict(preset=name, **frame)))["robot"]
+                    self.assertAlmostEqual(chassis.length / INCH, frame["length_in"], places=9)
+                    self.assertAlmostEqual(chassis.width / INCH, frame["width_in"], places=9)
+                    self.assertAlmostEqual(chassis.mass / 0.45359237, frame["mass_lb"], places=9)
+                    self.assertAlmostEqual(chassis.track_width / INCH, track_width_in(robot), places=9)
+                    driven = [unit for unit in chassis.wheel_units if unit.motors]
+                    self.assertEqual(len(driven), 2 * PRESETS[name]["wheels_per_side"])
+                    self.assertEqual({round(unit.wheel.diameter / INCH, 4) for unit in driven}, {2.75})
+
+    def test_every_corner_of_the_frame_and_weight_ranges_builds_in_vexsim(self):
+        from fields import make_world
+        from vexsim import Simulator, presets
+        from vexsim.sim import SimConfig
+        from vexsim.units import INCH
+        ranges = [(ROBOT_FRAME[key]["low"], ROBOT_FRAME[key]["high"]) for key in ("length_in", "width_in", "mass_lb")]
+        for name in FRAME_PRESETS:
+            for length_in in ranges[0]:
+                for width_in in ranges[1]:
+                    for mass_lb in ranges[2]:
+                        with self.subTest(name, length_in=length_in, width_in=width_in, mass_lb=mass_lb):
+                            chassis = presets.get(name, length_in=length_in, width_in=width_in, mass_lb=mass_lb)
+                            sim = Simulator(chassis, config=SimConfig(log_every=0))
+                            sim.set_pose(-59.5 * INCH, 0.0, 0.0)
+                            world = make_world("override", sim, "yellow")
+                            for _ in range(50):
+                                world.step(0.001)
+                            self.assertLess(abs(sim.state.x / INCH + 59.5), 0.05)
 
 
 @unittest.skipUnless((VEXSIM / "vexsim/sim.py").is_file(), f"no vexsim checkout at {VEXSIM}")
@@ -1176,6 +1345,56 @@ class EngineTests(unittest.TestCase):
         result = strict_json((output / "result.json").read_text())
         self.assertIn("The drive motors are rated 55 W. The limit is 55 W (R11).", result["steps"][0]["info"])
         self.assertEqual(result["autonomous"]["rules"]["motors_w"], dict(drive=55, drive_limit=55.0, passed=True))
+
+    def test_19_a_claw_on_the_back_does_what_the_claw_on_the_front_does_driving_the_other_way(self):
+        front = example("override_stack_to_goal")
+        back = copy.deepcopy(front)
+        back["robot"]["claw_end"] = "back"
+        back["start"]["heading"] = 180
+        for step in back["steps"]:
+            if step["type"] == "drive":
+                step["distance"] = -step["distance"]
+            if step["type"] == "turn_to_point":
+                step["direction"] = -1
+        results = self.run_together(dict(claw_on_the_front=front, claw_on_the_back=back))
+        for name, result in results.items():
+            with self.subTest(name):
+                self.assertTrue(result["legal"])
+                info = [line for row in result["steps"] for line in row["info"]]
+                self.assertEqual([line[:31] for line in info if line.startswith("Gripped")],
+                                 ["Gripped a Cup with a yellow Pin"])
+                self.assertEqual(len([line for line in info if line.startswith("Dropped")]), 1)
+        for forward, backward in zip(results["claw_on_the_front"]["steps"], results["claw_on_the_back"]["steps"]):
+            with self.subTest(step=forward["index"]):
+                self.assertAlmostEqual(forward["end_time_s"], backward["end_time_s"], delta=0.02)
+        ahead, behind = results["claw_on_the_front"]["trace"][-1], results["claw_on_the_back"]["trace"][-1]
+        self.assertAlmostEqual(ahead["true_x"], behind["true_x"], delta=0.1)
+        self.assertAlmostEqual(ahead["true_y"], behind["true_y"], delta=0.1)
+        self.assertAlmostEqual((behind["true_heading"] - ahead["true_heading"]) % 360, 180, delta=0.2)
+        self.assertEqual(ahead["lift_height_in"], behind["lift_height_in"])
+
+    def test_20_the_55_w_cascade_drive_on_another_frame_turns_a_toggle_with_the_roller_on_its_front(self):
+        back = example("override_55w_claw_on_back")
+        front = copy.deepcopy(back)
+        front["robot"]["claw_end"] = "front"
+        results = self.run_together(dict(roller_on_the_front=back, roller_on_the_back=front))
+        result = results["roller_on_the_front"]
+        self.assertTrue(result["legal"])
+        self.assertEqual(result["autonomous"]["toggles"]["left"], "red")
+        self.assertEqual(result["score"]["red"]["total"], 10)
+        self.assertRegex(result["steps"][0]["readings"][0]["message"], r"^The roller turned 47\d° in 1\.\d\d s\.$")
+        self.assertLess(result["steps"][1]["position_error_in"], 0.3)
+        rules = result["autonomous"]["rules"]
+        self.assertEqual(rules["motors_w"], dict(drive=55, drive_limit=55.0, passed=True))
+        self.assertEqual((rules["start_in"]["length"], rules["start_in"]["width"]), (16.75, 13.5))
+        self.assertIn("The drive motors are rated 55 W. The limit is 55 W (R11).", result["steps"][0]["info"])
+        last = result["trace"][-1]
+        self.assertAlmostEqual(last["true_y"], back["start"]["y"] + 8, delta=1.5)
+        self.assertAlmostEqual(last["true_heading"] % 360, 180, delta=1.0)
+        with self.subTest("the same routine with the claw on the front has its roller facing the field"):
+            facing_away = results["roller_on_the_back"]
+            self.assertEqual(facing_away["autonomous"]["toggles"]["left"], "yellow")
+            self.assertEqual(facing_away["score"]["red"]["total"], 0)
 
     def run_together(self, projects):
         def run(item):

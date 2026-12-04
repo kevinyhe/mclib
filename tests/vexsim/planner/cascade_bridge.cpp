@@ -78,10 +78,11 @@ extern "C" void planner_cascade_set_claw(int preset) { rig->setClaw(static_cast<
 
 // cascade::MoveResult, or -1 when no drive is registered to push back with.
 extern "C" int planner_cascade_spin_roller(double roller_degrees, double volts, double press_volts,
-                                           int timeout_ms) {
+                                           int timeout_ms, int roller_on_front) {
   mclib::control::DriveHardware* drive = mclib::control::requireDrive("planner_cascade_spin_roller");
   if (drive == nullptr) return -1;
-  const cascade::MoveResult result =
-      rig->spinRoller(*drive, roller_degrees, volts, press_volts, static_cast<std::uint32_t>(timeout_ms));
+  const cascade::RollerEnd roller_end = roller_on_front ? cascade::RollerEnd::Front : cascade::RollerEnd::Back;
+  const cascade::MoveResult result = rig->spinRoller(*drive, roller_degrees, volts, press_volts,
+                                                     static_cast<std::uint32_t>(timeout_ms), roller_end);
   return static_cast<int>(result);
 }

@@ -99,7 +99,7 @@ def declare_cascade(lib):
     lib.planner_cascade_move_lift.restype = C.c_int
     lib.planner_cascade_set_claw.argtypes = [C.c_int]
     lib.planner_cascade_set_claw.restype = None
-    lib.planner_cascade_spin_roller.argtypes = [C.c_double, C.c_double, C.c_double, C.c_int]
+    lib.planner_cascade_spin_roller.argtypes = [C.c_double, C.c_double, C.c_double, C.c_int, C.c_int]
     lib.planner_cascade_spin_roller.restype = C.c_int
 
 
@@ -173,8 +173,9 @@ class CascadeRig:
             self.bridge.exceptions.append(str(error))
 
     def spin_roller(self, step, timeout_ms):
+        """The roller is on the end away from the claw: on the robot's front when its claw is on its back."""
         result = self.lib.planner_cascade_spin_roller(step["roller_deg"], step["roller_volts"], step["press_volts"],
-                                                      timeout_ms)
+                                                      timeout_ms, int(self.bridge.back_is_front))
         if result < 0:
             raise RuntimeError("no drive is registered for the roller step to push back with")
         self.raise_errors()

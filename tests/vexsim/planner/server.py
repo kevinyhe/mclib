@@ -32,10 +32,11 @@ sys.path.insert(0, str(HERE))
 from batch import badness, batch_report, repeat_settings, run_outcome, variations, varied_project  # noqa: E402
 from engine import ROOT, readiness, write_json  # noqa: E402
 from export_cpp import YOU, export  # noqa: E402
-from fields import drawings  # noqa: E402
+from fields import cascade_drawing, drawings, use_vexsim  # noqa: E402
 from geometry import designed_poses  # noqa: E402
-from project import (LIMITS, PRESETS, TRACKING, TRACTION, ProjectError, check_traction, config, step_name,  # noqa: E402
-                     strict_json, validate_project)
+from import_cpp import import_routine  # noqa: E402
+from project import (FRAME_PRESETS, LIMITS, MEASURED_ROBOT_KEYS, ROBOT_FRAME, ProjectError, config,  # noqa: E402
+                     measured_robot, measurement_name, step_name, strict_json, validate_project)
 from three_files import ThreeMissing, asset as three_asset  # noqa: E402
 
 FINISHED = {"finished", "broke_rule", "cancelled", "error"}
@@ -148,6 +149,18 @@ def mentioned_in(folder, function, routine_path):
     return None
 
 
+def measured_from_query(query):
+    """The robot settings in a URL's query (MEASURED_ROBOT_KEYS), the frame's as numbers."""
+    values = {key: query[key][0] for key in MEASURED_ROBOT_KEYS if key in query}
+    for key in ROBOT_FRAME:
+        if key in values:
+            try:
+                values[key] = float(values[key])
+            except ValueError:
+                raise ValueError(f"Robot: {ROBOT_FRAME[key]['label']} must be a number") from None
+    return values
+
+
 class Planner:
     """Starts every job in its own process, up to `parallel_runs` runs at
     once; this server never loads C++."""
@@ -156,6 +169,7 @@ class Planner:
         self.output, self.vexsim = Path(output).resolve(), Path(vexsim).resolve()
         self.cache = self.output / "cache"
         self._field_drawings = None
+        self._robot_drawings = {}
         self.output.mkdir(parents=True, exist_ok=True)
         self.wall_timeout = wall_timeout
         self.jobs = OrderedDict()
@@ -219,35 +233,51 @@ class Planner:
             self.batches[batch["id"]] = batch
             self.next_batch_number = max(self.next_batch_number, batch["number"] + 1)
 
-    def engine_state(self, preset, tracking, traction):
-        state = readiness(self.vexsim, self.cache, preset, tracking, traction)
+    def engine_state(self, robot):
+        """Whether mclib is compiled and @p robot, a checked project robot, is
+        measured."""
+        state = readiness(self.vexsim, self.cache, robot)
         with self.lock:
-            task = copy.deepcopy(self.preparing.get((preset, tracking, traction)))
+            task = copy.deepcopy(self.preparing.get(measurement_name(robot)))
         if task and task["status"] == "running":
             task["progress"] = self._read(Path(task["directory"]), "progress.json", task.get("progress"))
-        return dict(preset=preset, tracking=tracking, traction=traction, compiled=state["compiled"],
+        return dict({key: robot[key] for key in MEASURED_ROBOT_KEYS}, compiled=state["compiled"],
                     feedforward=state["feedforward"], ready=state["feedforward"] is not None, task=task)
 
-    def prepare(self, preset, tracking, traction):
-        """Compile mclib and measure @p preset in the background, once."""
-        robot = (preset, tracking, traction)
+    def prepare(self, robot):
+        """Compile mclib and measure @p robot in the background, once."""
+        name = measurement_name(robot)
         with self.lock:
-            task = self.preparing.get(robot)
+            task = self.preparing.get(name)
             if task and task["status"] == "running":
-                return self.engine_state(*robot)
-            if readiness(self.vexsim, self.cache, *robot)["feedforward"] is not None:
-                return self.engine_state(*robot)
+                return self.engine_state(robot)
+            if readiness(self.vexsim, self.cache, robot)["feedforward"] is not None:
+                return self.engine_state(robot)
             directory = Path(tempfile.mkdtemp(prefix="prepare-", dir=self.output))
             task = dict(status="running", started_at=time.time(), directory=str(directory), error=None)
-            self.preparing[robot] = task
+            self.preparing[name] = task
         thread = threading.Thread(target=self._prepare, args=(robot, task, directory), daemon=True)
         thread.start()
-        return self.engine_state(*robot)
+        return self.engine_state(robot)
+
+    def robot_drawing(self, robot):
+        """The cascade robot's drawing on @p robot's frame. The other
+        drivetrains carry the cascade robot at the owner's frame size."""
+        if robot["preset"] not in FRAME_PRESETS:
+            return self.field_drawings["override"]["robot"]
+        size = (robot["preset"], robot["length_in"], robot["width_in"])
+        with self.lock:
+            if size not in self._robot_drawings:
+                use_vexsim(self.vexsim)
+                self._robot_drawings[size] = cascade_drawing(robot["preset"], length_in=robot["length_in"],
+                                                             width_in=robot["width_in"])
+            return self._robot_drawings[size]
 
     def _prepare(self, robot, task, directory):
-        preset, tracking, traction = robot
-        command = engine_command("prepare", "--preset", preset, "--tracking", tracking, "--traction", traction,
-                                 "--progress", directory / "progress.json", vexsim=self.vexsim, cache=self.cache)
+        settings = [argument for key in MEASURED_ROBOT_KEYS
+                    for argument in (f"--{key.replace('_', '-')}", str(robot[key]))]
+        command = engine_command("prepare", *settings, "--progress", directory / "progress.json",
+                                 vexsim=self.vexsim, cache=self.cache)
         try:
             done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=self.wall_timeout)
             failed = done.returncode != 0
@@ -293,6 +323,20 @@ class Planner:
         named_in = mentioned_in(folder, exported["function"], exported["files"][0]["path"])
         return dict(folder=str(folder), function=exported["function"], mentioned_in=named_in,
                     files=write_files(folder, exported["files"]))
+
+    def measured_top_speed(self, robot):
+        """The top speed of @p robot, a checked project robot, in in/s. None
+        until the planner has measured that robot."""
+        feedforward = readiness(self.vexsim, self.cache, robot)["feedforward"]
+        return feedforward and feedforward["top_ips"]
+
+    def import_cpp(self, body):
+        """The routine that C++ code runs. Code with no settings line takes
+        its robot, field and conditions from the routine open in the editor."""
+        if not isinstance(body, dict) or set(body) != {"code", "project"} or not isinstance(body["code"], str):
+            raise ValueError("Send the C++ code as text and the routine that is open.")
+        open_routine = validate_project(body["project"])
+        return import_routine(body["code"], open_routine, self.measured_top_speed(open_routine["robot"]))
 
     def submit(self, raw):
         project = validate_project(raw)
@@ -661,12 +705,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config":
             self.send(200, dict(config(), examples=examples(), vexsim=str(planner.vexsim),
                                 output=str(planner.output), field_drawings=planner.field_drawings))
-        elif path == "/api/engine":
-            preset, tracking, traction = (query.get(key, [""])[0] for key in ("preset", "tracking", "traction"))
-            if preset not in PRESETS or tracking not in TRACKING or traction not in TRACTION:
-                self.send(400, dict(error="Unknown robot, tracking or traction wheel setup."))
-            else:
-                self.send(200, planner.engine_state(preset, tracking, traction))
+        elif path in ("/api/engine", "/api/robot-drawing"):
+            answer = planner.engine_state if path == "/api/engine" else planner.robot_drawing
+            try:
+                self.send(200, answer(measured_robot(measured_from_query(query))))
+            except ValueError as error:
+                self.send(400, dict(error=str(error)))
         elif re.fullmatch(r"/api/examples/[a-z0-9_]+", path):
             project = example(path.rsplit("/", 1)[1])
             self.send(200 if project else 404, project or dict(error="No such example."))
@@ -744,18 +788,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, planner.export(body))
             elif path == "/api/export/write":
                 self.send(200, planner.write_export(body))
+            elif path == "/api/import":
+                self.send(200, planner.import_cpp(body))
             elif path == "/api/validate":
                 project = validate_project(body)
                 designed_poses(project)
                 self.send(200, project)
             elif path == "/api/prepare":
-                if not isinstance(body, dict) or set(body) != {"preset", "tracking", "traction"}:
-                    raise ValueError("Send the preset, tracking and traction wheels to prepare.")
-                if body["preset"] not in PRESETS or body["tracking"] not in TRACKING or \
-                        body["traction"] not in TRACTION:
-                    raise ValueError("Unknown robot, tracking or traction wheel setup.")
-                check_traction(body["preset"], body["traction"], "Robot")
-                self.send(202, planner.prepare(body["preset"], body["tracking"], body["traction"]))
+                self.send(202, planner.prepare(measured_robot(body)))
             elif re.fullmatch(r"/api/runs/[0-9a-f]{32}/cancel", path):
                 if body != {}:
                     raise ValueError("Send an empty object to cancel a run.")
@@ -830,7 +870,7 @@ def main():
           flush=True)
     if not args.no_prepare:
         robot = config()["default_project"]["robot"]
-        planner.prepare(robot["preset"], robot["tracking"], robot["traction"])
+        planner.prepare(robot)
         print("Compiling mclib and measuring the default robot in the background "
               "(1 to 2 minutes the first time).", flush=True)
     try:

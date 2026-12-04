@@ -60,7 +60,7 @@ stops the run on screen.
 
 | Part | What it does |
 | --- | --- |
-| Top bar | name, New, Open, Save, Examples (a menu with each example's description), Undo, Redo, Mirror (left ↔ right or front ↔ back), Export C++, status, ? for help, Run many, Run. Short messages such as "Saved" or "Mirrored" show at the bottom of the field for a few seconds. |
+| Top bar | name, New, Open, Save, Examples (a menu with each example's description), Undo, Redo, Mirror (left ↔ right or front ↔ back), Import C++, Export C++, status, ? for help, Run many, Run. Short messages such as "Saved" or "Mirrored" show at the bottom of the field for a few seconds. |
 | Routine (left) | the start pose and the steps in order, with each step's label in full, its plan or result, and its lift and claw actions. **Add a step** opens a list of step types with a search box: type part of a name, then Enter adds the first match after the selected step. Drag a step to move it. Its ⋯ button duplicates, moves or deletes it. |
 | Activity (left) | each stage of the current job with its time, then a log of what happened. With a robot log open, its name, its start time and how far it got from the run. |
 | Field (centre) | the routine on a 144 in field. Drag to edit. Top view, or on the Override field a 3D view. **Robot log…** draws a log from your robot. |
@@ -302,7 +302,9 @@ Override robots teams have published:
 - a drive of four 11 W blue motors on 2.75 in omnis at 450 rpm, 14 lb in
   all with its centre of mass 3.5 in up, as the owner gave them, and one
   sprung 2 in tracking wheel at the centre that measures sideways travel.
-  The planner's Override robot uses it with the drive encoders.
+  The planner's Override robot uses it with the drive encoders. The drive,
+  the frame's size, the weight and the end the claw is on can be changed:
+  see [Another drive, frame, weight or claw end](#another-drive-frame-weight-or-claw-end).
 
 The 3D view draws it like an FRC robot: a boxy frame with bumpers around
 its outline and into the bite, and the wheels hidden inside. The bumpers
@@ -320,6 +322,47 @@ and the choices the robot's owner made. The lift is an mclib
 `PresetPositionMechanism` and the claw a valve, both in
 [cascade_helpers.hpp](cascade_helpers.hpp). The simulator runs that file,
 and **Export C++** copies it.
+
+### Another drive, frame, weight or claw end
+
+**Robot & settings** changes the cascade robot. The frame, weight and claw
+settings show once the Drivetrain is one of the two cascade drives.
+
+| Setting | Choices | What it changes |
+| --- | --- | --- |
+| Drivetrain | Override cascade robot: 4 motors, 450 RPM, 2.75 in wheels (44 W) | two wheels a side, one 11 W motor each |
+| | Override cascade robot, 55 W: four 11 W and two 5.5 W, 450 RPM, 2.75 in wheels | three wheels a side; an 11 W motor on each front and back wheel and a 5.5 W motor on each middle wheel. Both drives top out at 64.4 in/s |
+| Frame length | 12 to 18 in, 15 at first | the claw and lift stay at their end of the frame and the roller at the other. The axles stay 2.25 in in from the ends |
+| Frame width | 11 to 18 in, 12.5 at first | the wheels stay 0.5 in inside the sides, so the track width is 1 in less than the frame. The roller's posts move out with the sides |
+| Weight | 11 to 20 lb, 14 at first | weight over or under 14 lb is frame, 1.8 in up: 20 lb puts the centre of mass 3.0 in up, 11 lb puts it 4.0 in up |
+| Claw is on the | Front or Back | which end a positive drive distance moves toward |
+
+The simulator measures kS, kV, top speed and track width again for each
+drive, frame and weight, once, and keeps the result. The claw end does not
+change them.
+
+With the claw on the back the roller is on the front, and the robot's
+heading points the roller: at 0° the roller faces +Y. The robot backs onto a
+stack or a Goal, so those drives have negative distances, and **Turn to
+face a point** takes Backward to aim the claw. It drives forward onto the
+wall to turn a Toggle. The roller step's drive then pushes forward, and
+Export C++ writes `cascade::RollerEnd::Front` in the `spinRoller()` call.
+The page and the 3D view draw the robot turned around. The stack-to-Goal
+example run this way, every drive negated from a start heading of 180°, ends
+each step at the same time as with the claw on the front.
+[override_55w_claw_on_back.json](examples/override_55w_claw_on_back.json)
+turns the left Toggle on the 55 W drive with a 16 x 13.5 in, 15 lb frame and
+the claw on the back.
+
+The roller's flaps reach 0.75 in past the frame, so a frame over 17.25 in
+starts longer than 18 in and the first step reports SG1. A longer frame at
+an old start pose can start inside the wall. The run is refused and names
+the wall: move the start pose. The examples start 1 in off the wall: at
+y = -61.7 for the 15 in frame and y = -61.2 for a 16 in one.
+
+Only the two cascade drives take a frame size and a weight. On the other
+drivetrains the Override robot keeps the size vexsim gives that drive, and a
+routine file that sets a frame or weight on one is refused.
 
 | Lift preset | Claw height | Use |
 | --- | --- | --- |
@@ -451,7 +494,8 @@ and tall at the start (SG1) and 55 W on the drive (R11). A six-motor drive
 of 11 W motors (66 W) breaks R11: "The drive motors are rated 66 W. The
 limit is 55 W (R11)." The 55 W drive of four 11 W and two 5.5 W motors is
 inside it. The planner does not check the 88 W limit on all the motors
-(R10). New Override routines use the owner's four-motor drive (44 W).
+(R10): the cascade robot's 55 W drive, 33 W lift and 11 W roller come to
+99 W. New Override routines use the owner's four-motor drive (44 W).
 During the run a step breaks a rule if the robot gets wider or
 longer than 24 in (SG2), taller than 50 in (SG3), or holds more than one
 Pin and one Cup (SG6).
@@ -642,7 +686,8 @@ page uses the simulated run's.
 ## Saving and exporting
 
 - **Save** downloads the routine as JSON. **Open** loads one; files from the
-  old motion builder are converted (follow steps become paths).
+  old motion builder are converted (follow steps become paths). **Open** also
+  takes a `.cpp` file and imports it (see [Import C++](#import-c)).
 - The page keeps the routine you are editing in this browser between visits.
 - **Mirror** flips the routine for the other side of the field: left ↔ right
   negates x, front ↔ back negates y. Headings flip and arcs bend the other way.
@@ -699,6 +744,80 @@ written to.
 
 Each tab also has **Copy this file** and **Download this file**, for a
 project on another computer.
+
+The routine's file ends with one long comment line that starts
+`// mclib-path-planner:`. **Import C++** reads it. Leave it as it is.
+
+### Import C++
+
+**Import C++** reads a routine back from C++. Choose a file or paste the code
+of one routine, then press **Import**. **Open** does the same with a `.cpp`
+file. The routine replaces the one in the editor, and Undo brings that one
+back.
+
+The steps come from the calls in the routine's function, in the order they
+run. Change a number in the code, add a call, remove one or move one, and the
+imported routine follows the code.
+
+| In the code | In the routine |
+| --- | --- |
+| `driveTo`, `turnToAngle`, `turnToPoint`, `moveToPoint`, `boomerang`, `curveCircle`, `curveCircleReverse`, `swing`, `wallReset`, `moveToPose` | the step that exports as that call |
+| `path_planner::planSections({...}, limits)` then `path_planner::followSections(...)` | a Path |
+| `pros::delay` | a Wait |
+| `cascade_rig.moveLift`, `cascade_rig.setClaw`, `cascade_rig.spinRoller` | the lift, claw and roller steps |
+| `cascade_rig.beginActions({...}, ...)` before a call | the lift and claw actions during that step |
+| the comment `// The Drive Team stands ...` | a Match load |
+| `// 3. Drive straight: grab the goal` above a step | that step's label |
+| `resetOdometry({x, y, h * mclib::kPi / 180})` | the start pose |
+| `motion.slew`, `follow.gains.b`, `follow.gains.zeta`, `Limits limits{...}` | speed-up and slow-down, and the path settings |
+
+A call may have a namespace or an object in front: `mclib::control::driveTo(...)`
+and `chassis.driveTo(...)` read the same. A value is a plain number with or
+without a unit, such as `24_in`, `2_s`, `1_tile` or `90 * mclib::units::degree`.
+A value left out is mclib's default. The code must hold one function written
+as `void name() { ... }`.
+
+**The settings line.** The comment line that ends an exported file holds what
+the code does not say: the simulated robot, the field, the preload, the
+conditions, the gains, the other robots and which values were automatic. With
+it, a file you have not changed comes back as the routine you exported. Where
+you changed the code, the code wins. A value you left alone stays as it was,
+so a time limit or a heading that was automatic is still automatic. If the
+line is damaged the import is refused: delete the whole line to import from
+the code alone.
+
+**Code with no settings line**, such as a routine you wrote by hand, keeps
+the robot, field and conditions of the routine that is open, and takes its
+name from the function: `runLeftSide` becomes "Left side". The code gives
+path speeds in in/s. The planner turns them into percent with the measured
+top speed of the open routine's robot, so a path or a `moveToPose()` imports
+only once the status at the top says Ready.
+
+**A path changed in the code** is rebuilt from its control points. Each point
+gets a set heading, which is the direction of its curve handles, and set
+handle lengths.
+
+**The claw's end** comes from the first `spinRoller` call in the code. One
+that ends in `cascade::RollerEnd::Front` has the roller on the robot's front,
+so the claw is on the back. One with no end, or with
+`cascade::RollerEnd::Back`, puts the claw on the front. The dialog says when
+this moved the claw. A later roller call for the other end is listed. Code
+with no roller call keeps the claw where it was.
+
+**Nothing is dropped silently.** After the import the dialog says how many
+steps it read and lists every line that is not in the routine as the code has
+it, with its line number and why:
+
+- a statement the planner has no step for, such as `intake.move(127)`
+- a call with a name or a sum where a number goes, such as
+  `driveTo(kDistance, 2000_ms)`
+- an `if` or a loop: the calls inside it may not run once each, in order
+- a value the planner writes another way; the step is still imported
+- a path section the planner cannot make. A path starts where the step
+  before it ends, and the two curve handles at a point lie in one line.
+
+Code that breaks a routine rule, such as a time limit over 20 s, is refused
+with the step and its line number.
 
 ## Keyboard and mouse
 
@@ -757,6 +876,7 @@ field.
 | [override_five_halves.json](examples/override_five_halves.json) | both Toggles, the red preload and a yellow stack on the red left Goal, and a yellow stack on the neutral bottom Goal, with chained paths and lift and claw actions during them and one turn in place: red 30 at 15 s and 50 (5 Pin halves) at the end, 16.8 s. A start 0.25 in off can lose a stack |
 | [override_stack_to_goal.json](examples/override_stack_to_goal.json) | grip the yellow stack at (23.5, -23.5) and set it on the neutral left Goal, with lift actions during the drive to the Goal and the drive away; the Goal stops the robot 1.3 s into the 2 s drive to it. 0 points, because the left Toggle is still yellow |
 | [override_roller.json](examples/override_roller.json) | turn the left Toggle two faces with the roller, blue then red, pushing back at 3 V; 10 points, for the top half of the neutral left Goal's yellow Pin, and the Autonomous Bonus |
+| [override_55w_claw_on_back.json](examples/override_55w_claw_on_back.json) | the cascade robot on the 55 W drive (four 11 W and two 5.5 W motors, 450 RPM, 2.75 in wheels) with a 16 x 13.5 in, 15 lb frame and the claw on the back: it drives forward onto red's wall and turns the left Toggle blue, then red, pushing at 2 V; red 10 in 3.0 s. At 3 V the wheels slip and the drive away ends 0.74 in off |
 | [override_match_load.json](examples/override_match_load.json) | wait 15 s, take a Match Load from the red right Loader, back 60 in along the wall, turn at 6 V and set it on the neutral bottom Goal; the red half up scores 5 points, and the run ends at 26.5 s. At 12 V the turn swings the stack forward in the jaws and it lands on the side of the Pin |
 | [override_center_goal.json](examples/override_center_goal.json) | grip the blue/red stack at (0, -23.5) and set it on the Center Goal, lifting during the drive; 5 points each for red and blue |
 | [override_other_robots.json](examples/override_other_robots.json) | the Center Goal routine with the partner driving a path after 0.5 s and both opponents holding still, one on traction wheels; nothing touches them, and the routine scores as it does alone |
@@ -776,6 +896,7 @@ field.
 | `fields.py` | the fields: building them in vexsim, drawing them, and reporting hits |
 | `other_robots.py` | the partner's and opponents' robots: from the routine to vexsim and back |
 | `export_cpp.py` | the C++ export |
+| `import_cpp.py` | the C++ import: a routine read back from an exported file or from hand-written mclib code |
 | `batch.py` | Run many: how each run is changed, and the report |
 | `three_files.py` | serves Three.js from the vexsim checkout to the 3D view |
 | `static/field3d.html`, `static/field3d.js` | the Override field in 3D |
@@ -790,7 +911,7 @@ Each run is kept in its own folder under `--output`: the routine, progress,
 ```sh
 cd tests/vexsim/planner
 VEXSIM_PATH=../../../../vexsim python3 -m unittest -v test_planner test_geometry test_server test_three_files \
-  test_batch test_robot_log
+  test_batch test_robot_log test_import_cpp
 ```
 
 `test_planner` compiles mclib once. Set `MCLIB_PLANNER_CACHE` to a folder to

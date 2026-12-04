@@ -104,8 +104,9 @@ def override_drawing():
         robot=cascade_drawing(), solid=override_solids())
 
 
-def cascade_drawing():
-    """The cascade robot's pieces with the lift down and the claw open, and
+def cascade_drawing(preset="override_cascade", **frame):
+    """The cascade robot's pieces on vexsim's @p preset built with @p frame
+    (length_in, width_in), with the lift down and the claw open, and
     where the preload hangs in the closed claw with each half up, inches in
     the robot frame: forward and left of the middle of the drivetrain, and
     up from the floor. A preload's axis is
@@ -117,11 +118,11 @@ def cascade_drawing():
     from the side has a `profile` (forward, up). `frame` is the drivetrain's
     outline and the inside edge of the bumpers around it."""
     from vexsim import override_field as of
+    from vexsim import presets
     from vexsim.cascade import GEOMETRY as g, CascadeRobot
-    from vexsim.presets import override_cascade
     from vexsim.units import INCH
     robot = CascadeRobot()
-    chassis = override_cascade()
+    chassis = presets.get(preset, **frame)
     inches = lambda value: round(value / INCH, 4)  # noqa: E731
     pairs = lambda points: [[inches(a), inches(b)] for a, b in points]  # noqa: E731
     parts = []

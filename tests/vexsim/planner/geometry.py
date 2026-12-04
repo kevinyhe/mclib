@@ -8,7 +8,7 @@ Coordinates are inches, +X right, +Y forward. Headings are degrees, 0 facing
 """
 import math
 
-from project import LIMITS, PRESETS, ProjectError, step_name
+from project import LIMITS, ProjectError, step_name, track_width_in
 
 AUTO_HANDLE_FRACTION = 0.4
 
@@ -124,7 +124,7 @@ def step_end_pose(step, pose, track_width_in):
 
 def designed_poses(project):
     """(start, end) pose of every step, chained from the project's start."""
-    track = PRESETS[project["robot"]["preset"]]["track_width_in"]
+    track = track_width_in(project["robot"])
     pose = (project["start"]["x"], project["start"]["y"], project["start"]["heading"])
     poses = []
     for index, step in enumerate(project["steps"]):

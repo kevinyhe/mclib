@@ -1,0 +1,15 @@
+{
+  "format": "mclib-path-planner",
+  "version": 1,
+  "name": "Override: 55 W drive, claw on the back",
+  "description": "The Override cascade robot on the 55 W drive (four 11 W and two 5.5 W motors, 450 RPM, 2.75 in wheels), on a 16 x 13.5 in frame at 15 lb, with the claw on the back. The roller is then on the front, so the robot starts facing red's wall, its front 1 in off it in the middle of the left Toggle, and turns the roller 470° while the drive pushes forward at 2 V: blue, then red. Then it backs away, claw first, so the Toggle is untouched and counts. The roller turns 476° in 1.31 s and the drive away ends 0.01 in off. At 3 V the wheels slip on the wall and the drive away ends 0.74 in off. Red 10, 3.0 s.",
+  "field": "override",
+  "preload": "yellow",
+  "robot": {"preset": "override_cascade_55w", "tracking": "horizontal", "length_in": 16, "width_in": 13.5, "mass_lb": 15, "claw_end": "back"},
+  "slew": {"speed_up_v": 0.3, "slow_down_v": 1},
+  "start": {"x": 0, "y": -61.2, "heading": 180},
+  "steps": [
+    {"type": "roller", "note": "two flaps: blue, then red", "roller_deg": 470, "roller_volts": 12, "press_volts": 2, "timeout_ms": 2000},
+    {"type": "drive", "note": "back away, claw first, so it counts", "distance": -8}
+  ]
+}

@@ -5,12 +5,13 @@ path_helpers.hpp and the lift and claw use cascade_helpers.hpp, both copied
 out as headers, so the robot bakes, plans and follows each path exactly as
 the simulator did. The robot's own numbers and ports go in headers that are
 written once and then left alone."""
+import json
 from pathlib import Path
 import re
 
 from mechanisms import ACTION_TIMES, MECHANISM_ENUMS, MECHANISMS, PRELOADS, cpp_preset, describe_match_load
 from geometry import designed_poses, path_layout
-from project import (MECHANISM_STEPS, PRESETS, RAMSETE_STEPS, STEP_TYPES, TRACKING, TRACTION, carries_speed,
+from project import (MECHANISM_STEPS, RAMSETE_STEPS, STEP_TYPES, TRACKING, TRACTION, carries_speed, robot_label,
                      step_time_limit)
 
 HERE = Path(__file__).resolve().parent
@@ -20,6 +21,14 @@ HEADER_FOLDER = "include/planner"
 #: Who changes a file after its first export: "planner" files are replaced by
 #: every export, "you" files are written once and never replaced.
 PLANNER, YOU = "planner", "you"
+#: mclib's name for each time an action can run (cascade::Action::When)
+ACTION_WHENS = {"start": "Start", "distance": "AfterDistance", "time": "AfterTime", "end": "End"}
+NO_POINTS = "This path has no points yet."
+#: Starts the last line of a routine's file, which import_cpp.py reads back
+SETTINGS_MARK = "// mclib-path-planner: "
+#: What the routine's code takes from a path's plan: the time limit when it is
+#: automatic, the speeds at the path's ends and the comment above the path
+PLAN_NUMBERS = ("duration_s", "length_in", "top_speed_ips", "requested_start_ips", "requested_end_ips")
 
 
 def routine_words(name):
@@ -88,7 +97,7 @@ def helper_file(name, what):
 
 def robot_drive_file(project, settings):
     feedforward = settings["feedforward"] if settings else PLACEHOLDER_FEEDFORWARD
-    source = (f"were measured on the simulated robot:\n// {PRESETS[project['robot']['preset']]['label']}."
+    source = (f"were measured on the simulated robot:\n// {robot_label(project['robot'])}."
               if settings else "are placeholders.")
     return dict(path=f"{HEADER_FOLDER}/robot_drive.hpp", owner=YOU,
                 about="Your robot's kS, kV and track width. Written once, then never replaced: "
@@ -122,6 +131,8 @@ def claw_start(project):
 
 def robot_cascade_file(project):
     start = claw_start(project)
+    claw_on_the_back = ("\n// The claw is on the back of the robot and the roller on its front: the drive's\n"
+                        "// forward is toward the roller." if project["robot"]["claw_end"] == "back" else "")
     return dict(path=f"{HEADER_FOLDER}/robot_cascade.hpp", owner=YOU,
                 about="Your robot's lift, claw and roller ports. Written once, then never replaced: "
                       "set the ports to your robot's.",
@@ -139,7 +150,7 @@ namespace planner_robot {{
 // share one shaft, so the middle one is reversed. Before the match, with the
 // lift all the way down, power on the robot so the encoders read 0. The
 // claw's solenoid is on 3-wire port A; true closes it. The claw is {start}
-// when the program starts.
+// when the program starts.{claw_on_the_back}
 inline mclib::device::MotorGroup lift_motors({{7, -8, 9}}, mclib::device::Gearset::Green);
 inline mclib::device::Pneumatic claw_piston('A');
 inline mclib::device::MotorGroup roller_motor({{10}}, mclib::device::Gearset::Green);
@@ -182,8 +193,7 @@ def cascade_start(project):
 
 
 def action_literal(action):
-    when = "cascade::Action::When::" + {"start": "Start", "distance": "AfterDistance", "time": "AfterTime",
-                                        "end": "End"}[action["when"]]
+    when = "cascade::Action::When::" + ACTION_WHENS[action["when"]]
     preset = f"static_cast<int>({cpp_preset(action['mechanism'], action['preset'])})"
     return f"{{{when}, {number(action['value'])}, {MECHANISM_ENUMS[action['mechanism']]}, {preset}}}"
 
@@ -212,9 +222,11 @@ def claw_call(step):
     return f"cascade_rig.setClaw({cpp_preset('claw', step['claw_preset'])})"
 
 
-def roller_call(step):
+def roller_call(project, step):
+    """With the claw on the robot's back the roller is on its front, and the drive pushes forward onto the wall."""
+    roller_end = ", cascade::RollerEnd::Front" if project["robot"]["claw_end"] == "back" else ""
     return (f"cascade_rig.spinRoller(*drive, {number(step['roller_deg'])}, {number(step['roller_volts'])}, "
-            f"{number(step['press_volts'])}, {step['timeout_ms']})")
+            f"{number(step['press_volts'])}, {step['timeout_ms']}{roller_end})")
 
 
 def match_load_comment(step):
@@ -281,7 +293,7 @@ def hookup(project):
 def path_lines(project, index, step, start_pose, plan, top_ips):
     defaults = project["path_defaults"]
     if not step["points"]:
-        return ["  // This path has no points yet."]
+        return [f"  // {NO_POINTS}"]
     lines = []
     layout = path_layout(step, start_pose)
     timeout = step_time_limit(step, plan) if plan or step["timeout_ms"] is not None else 8000
@@ -329,7 +341,7 @@ def step_lines(project, index, step, start_pose, plan, top_ips):
     if kind == "claw":
         return [f"  {claw_call(step)};"]
     if kind == "roller":
-        return [f"  {roller_call(step)};"]
+        return [f"  {roller_call(project, step)};"]
     if kind == "match_load":
         return [match_load_comment(step)]
     if kind == "wait":
@@ -349,7 +361,7 @@ def simulated_on(project):
     """The comment lines that say what the routine was simulated with."""
     robot = project["robot"]
     wheels = "" if robot["traction"] == "none" else f"; traction wheels: {TRACTION[robot['traction']].lower()}"
-    lines = [f"// Simulated on: {PRESETS[robot['preset']]['label']}; {TRACKING[robot['tracking']].lower()}{wheels}."]
+    lines = [f"// Simulated on: {robot_label(robot)}; {TRACKING[robot['tracking']].lower()}{wheels}."]
     others = [f"the {other['role']} robot " + (f"driving a {len(other['path'])}-point path" if other["path"]
                                                 else "holding still") for other in project["other_robots"]]
     if others:
@@ -357,8 +369,9 @@ def simulated_on(project):
     return lines
 
 
-def routine_code(project, settings, plans):
-    top_ips = (settings["feedforward"] if settings else PLACEHOLDER_FEEDFORWARD)["top_ips"]
+def routine_lines(project, top_ips, plans):
+    """The routine's file down to the end of its function. @p top_ips turns
+    each path section's speed limit into in/s."""
     defaults, robot, start = project["path_defaults"], project["robot"], project["start"]
     poses = designed_poses(project)
     follows_plans = any(step["type"] in RAMSETE_STEPS for step in project["steps"])
@@ -406,8 +419,26 @@ def routine_code(project, settings, plans):
         if step["chain"]:
             lines.append("  // Keeps moving into the next step: exit = false, so it does not stop or settle.")
         lines += step_lines(project, index, step, poses[index][0], plans[index] if plans else None, top_ips)
-    lines += ["}", ""]
-    return "\n".join(lines)
+    return lines + ["}"]
+
+
+def settings_line(project, top_ips, plans):
+    """The comment Import C++ reads back: the routine, and the top speed and
+    plans its code was written with. It is ASCII on one line that ends in },
+    so no name or note in it can end the comment or pull in the next line."""
+    planned = plans and [plan and {key: plan[key] for key in PLAN_NUMBERS} for plan in plans]
+    return SETTINGS_MARK + json.dumps(dict(top_speed_ips=top_ips, project=project, plans=planned),
+                                      ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+
+
+def routine_code(project, settings, plans):
+    top_ips = (settings["feedforward"] if settings else PLACEHOLDER_FEEDFORWARD)["top_ips"]
+    return "\n".join([*routine_lines(project, top_ips, plans), "",
+                      "// The line below is for Import C++ in the mclib path planner. Import C++ reads",
+                      "// the steps from the code above. From this line it reads what the code does not",
+                      "// say: the simulated robot, the field, the conditions and which values are",
+                      "// automatic. Do not edit it by hand.",
+                      settings_line(project, top_ips, plans), ""])
 
 
 def export(project, settings=None, plans=None):

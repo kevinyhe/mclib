@@ -3,6 +3,68 @@
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow
 [semantic versioning](https://semver.org/).
 
+## 0.4.5
+
+Update vexsim for the path planner: `git -C ../vexsim pull`. The planner
+needs its `override_cascade_55w` and the frame size and weight options of
+`presets.get()`.
+
+### Added
+
+- Path planner: the Override cascade robot on the 55 W drive, **Override
+  cascade robot, 55 W: four 11 W and two 5.5 W, 450 RPM, 2.75 in wheels**
+  under Drivetrain (`override_cascade_55w`). Three wheels a side, an 11 W
+  motor on each front and back wheel and a 5.5 W motor on each middle one.
+  New routines still start on the four-motor 44 W drive.
+- Path planner: **Frame length** (12 to 18 in), **Frame width** (11 to
+  18 in) and **Weight** (11 to 20 lb) for the two cascade drives, under
+  Robot & settings. The claw and lift stay at their end of the frame and the
+  roller at the other, the wheels stay 0.5 in inside the sides, and weight
+  over or under 14 lb is frame. The simulator measures kS, kV, top speed and
+  track width for each drive, frame and weight. The page and the 3D view
+  draw the robot at its size.
+- Path planner: **Claw is on the** Front or Back. With the claw on the back
+  the robot's heading points the roller, the robot backs onto a stack or a
+  Goal, and the roller step's drive pushes forward. `cascade::spinRoller()`
+  takes a `cascade::RollerEnd`, `Back` unless given, and Export C++ writes
+  `cascade::RollerEnd::Front`. The stack-to-Goal example driven backward
+  with the claw on the back ends every step at the same time as it does
+  with the claw on the front. Planner example
+  `override_55w_claw_on_back.json`.
+- Path planner: **Import C++** reads a routine back from C++: a file the
+  planner exported, or mclib code written by hand. Choose a file or paste
+  one routine's function, then press Import. **Open** takes a `.cpp` file
+  too. The steps come from the calls in the function, in order. The dialog
+  lists every line that is not in the routine as the code has it, with its
+  line number and why. Code with no settings line keeps the robot, field
+  and conditions of the routine that is open, except the claw's end: a
+  `spinRoller()` call's `cascade::RollerEnd` sets it. `POST /api/import`.
+- Path planner: Export C++ ends the routine's file with one comment line
+  that starts `// mclib-path-planner:`. It holds what the code does not
+  say: the robot, the field, the conditions, the gains and which values
+  were automatic. With it, an exported file imports as the routine that was
+  exported. Where the code was changed, the code wins.
+- `tests/vexsim/run.py`: `PhysicsBridge(frame=..., back_is_front=...)`.
+  `frame` is passed to vexsim's preset. With `back_is_front` mclib's front
+  is the chassis's back: the sides swap, and the voltages, encoders,
+  tracking wheels and heading turn around.
+
+### Changed
+
+- Path planner: `GET /api/engine` and `POST /api/prepare` take the frame's
+  `length_in`, `width_in` and `mass_lb` with `preset`, `tracking` and
+  `traction`. `GET /api/robot-drawing` gives the cascade robot's drawing on
+  a frame.
+- Path planner: the four-motor cascade drive's label no longer ends in
+  ", 14 lb". The export's header still names the weight.
+
+### Fixed
+
+- CI and the release build: the PROS CLI stopped on start with
+  `ImportError: cannot import name 'configure_scope' from 'sentry_sdk'`,
+  because pip installed sentry-sdk 3. Both workflows now install
+  `sentry-sdk<3`.
+
 ## 0.4.4
 
 Update vexsim for the path planner: `git -C ../vexsim pull`. The planner

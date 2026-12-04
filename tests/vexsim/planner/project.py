@@ -29,10 +29,44 @@ PRESETS = {
                            body_length_in=15.0, body_width_in=12.5, drive_watts=44, wheels_per_side=2),
     "speed_base": dict(label="4 motors, 450 RPM, 4 in wheels", track_width_in=11.0,
                        body_length_in=15.0, body_width_in=12.5, drive_watts=44, wheels_per_side=2),
-    "override_cascade": dict(label="Override cascade robot: 4 motors, 450 RPM, 2.75 in wheels, 14 lb",
+    "override_cascade": dict(label="Override cascade robot: 4 motors, 450 RPM, 2.75 in wheels",
                              track_width_in=11.5, body_length_in=15.0, body_width_in=12.5, drive_watts=44,
                              wheels_per_side=2),
+    "override_cascade_55w": dict(label="Override cascade robot, 55 W: four 11 W and two 5.5 W, 450 RPM, 2.75 in "
+                                       "wheels",
+                                 track_width_in=11.5, body_length_in=15.0, body_width_in=12.5, drive_watts=55,
+                                 wheels_per_side=3),
 }
+#: The drives under the Override cascade robot's own frame. They take its length, width and weight.
+FRAME_PRESETS = ("override_cascade", "override_cascade_55w")
+#: How far inside the frame's sides the wheels' middles are (vexsim's presets.OVERRIDE_CASCADE_WHEEL_INSET_IN)
+FRAME_WHEEL_INSET_IN = 0.5
+ROBOT_FRAME = {
+    "length_in": dict(default=15, label="Frame length", unit="in", low=12, high=18, step=.25,
+                      help="Front to back. The roller's flaps reach 0.75 in past the frame, so a frame over "
+                           "17.25 in starts longer than 18 in (SG1). The claw and lift stay at their end and the "
+                           "roller at the other. A longer robot may start inside the wall: move the start pose."),
+    "width_in": dict(default=12.5, label="Frame width", unit="in", low=11, high=18, step=.25,
+                     help="Side to side. The wheels stay 0.5 in inside the frame's sides, so the track width is "
+                          "1 in less than this."),
+    "mass_lb": dict(default=14, label="Weight", unit="lb", low=11, high=20, step=.25,
+                    help="With the battery. Weight over or under 14 lb is frame, 1.8 in up: 20 lb puts the centre "
+                         "of mass 3.0 in up, 11 lb puts it 4.0 in up."),
+}
+#: What about the robot changes the kS, kV, top speed and track width the simulator measures for it
+MEASURED_ROBOT_KEYS = ("preset", "tracking", "traction", *ROBOT_FRAME)
+#: Which end of the robot mclib calls its front
+CLAW_ENDS = {
+    "front": "Front: it drives forward onto a Cup or a Goal",
+    "back": "Back: it backs onto a Cup or a Goal",
+}
+ROBOT_BUILD = dict(
+    frame=ROBOT_FRAME, frame_presets=FRAME_PRESETS, wheel_inset_in=FRAME_WHEEL_INSET_IN,
+    measured_keys=MEASURED_ROBOT_KEYS,
+    claw_end=dict(label="Claw is on the", choices=CLAW_ENDS,
+                  help="The front is the end a positive drive distance moves toward. With the claw on the back, the "
+                       "roller is on the front: the robot backs onto a Cup or a Goal, drives forward onto the wall "
+                       "to turn a Toggle, and a heading of 0° points the roller at +Y."))
 #: Which driven wheels are traction wheels; the rest are omnis
 TRACTION = {
     "none": "None: omni wheels on every corner",
@@ -145,8 +179,9 @@ FIELDS = {
                          help="The roller turns the flaps behind its axle up, which turns a Toggle's top toward "
                               "the wall. Turned the other way the flaps press the Toggle onto its plates and it "
                               "does not move, so the step only turns it this way."),
-    "press_volts": dict(label="Drive pushing back", unit="V", low=0, high=12, step=.5,
-                        help="The drive pushes the robot back onto the wall while the roller turns. Each flap that "
+    "press_volts": dict(label="Drive pushing onto the wall", unit="V", low=0, high=12, step=.5,
+                        help="The drive pushes the robot onto the wall while the roller turns: backward, or forward "
+                             "with the claw on the back. Each flap that "
                              "turns a Toggle pushes the robot off the wall. At 0 V a robot 1 in off the wall stays "
                              "there and the flaps miss the bar. From 2 V up both faces seat. The roller tips the "
                              "robot onto its front wheels and the back wheels slip, so odometry ends 0.1 in off at "
@@ -219,7 +254,8 @@ STEP_TYPES = {
                                "roller turns as far as you set while the drive pushes the robot back onto the "
                                "wall, then stops. Each flap turns the Toggle one face, its top toward the wall. "
                                "On red's wall one face from yellow is blue and two are red; on blue's wall, red "
-                               "then blue.",
+                               "then blue. A robot with its roller on the front drives forward onto the wall, "
+                               "and the drive pushes forward.",
                    fields=["roller_deg", "roller_volts", "press_volts"],
                    defaults=dict(roller_deg=470, roller_volts=12, press_volts=3, timeout_ms=2000)),
     "wait": dict(label="Wait", call="pros::delay()", still=True, timed_by="wait_ms",
@@ -339,7 +375,8 @@ LIMITS = dict(max_steps=40, max_points=30, max_other_robots=3, max_simulated_s=1
 
 DEFAULT_PROJECT = dict(
     format=FORMAT, version=VERSION, name="New routine", field=OLD_FILE_FIELD, preload="none",
-    robot=dict(preset="six_motor_450", tracking="two", heading_source="imu", traction="none"),
+    robot=dict(preset="six_motor_450", tracking="two", heading_source="imu", traction="none", claw_end="front",
+               **{key: item["default"] for key, item in ROBOT_FRAME.items()}),
     other_robots=[],
     conditions={key: item["default"] for key, item in CONDITIONS.items()},
     gains={key: item["default"] for key, item in GAINS.items()},
@@ -490,11 +527,9 @@ def validate_project(raw):
     if project["preload"] != "none" and project["field"] != "override":
         raise ValueError("A preload needs the Override field: only the Override robot has a claw")
     project["robot"].update(_object(raw.get("robot", {}), project["robot"], "Robot"))
-    for key, choices in (("preset", PRESETS), ("tracking", TRACKING), ("heading_source", HEADING_SOURCES),
-                         ("traction", TRACTION)):
-        if project["robot"][key] not in choices:
-            raise ValueError(f"Robot {key.replace('_', ' ')} must be one of: {', '.join(choices)}")
-    check_traction(project["robot"]["preset"], project["robot"]["traction"], "Robot")
+    check_robot(project["robot"])
+    if project["robot"]["claw_end"] != "front" and project["field"] != "override":
+        raise ValueError("The claw on the back needs the Override field: only the Override robot has a claw")
     project["other_robots"] = _validate_other_robots(raw.get("other_robots", []), project["field"])
     groups = (("conditions", CONDITIONS, "Conditions"), ("gains", GAINS, "Controller gains"),
               ("slew", SLEW, "Speed-up and slow-down"), ("path_defaults", PATH_DEFAULTS, "Path settings"))
@@ -518,6 +553,60 @@ def validate_project(raw):
         except ValueError as error:
             raise ProjectError(str(error), index) from error
     return project
+
+
+def check_robot(robot):
+    for key, choices in (("preset", PRESETS), ("tracking", TRACKING), ("heading_source", HEADING_SOURCES),
+                         ("traction", TRACTION), ("claw_end", CLAW_ENDS)):
+        if robot[key] not in choices:
+            raise ValueError(f"Robot {key.replace('_', ' ')} must be one of: {', '.join(choices)}")
+    check_traction(robot["preset"], robot["traction"], "Robot")
+    for key, info in ROBOT_FRAME.items():
+        _number(robot[key], info["low"], info["high"], f"Robot: {info['label']}", info["unit"])
+    changed = [info["label"].lower() for key, info in ROBOT_FRAME.items() if robot[key] != info["default"]]
+    if changed and robot["preset"] not in FRAME_PRESETS:
+        raise ValueError(f"Robot: only the Override cascade robot takes another {' or '.join(changed)}. Choose one "
+                         f"of its drivetrains ({', '.join(FRAME_PRESETS)}), or leave {', '.join(ROBOT_FRAME)} out")
+
+
+def measured_robot(values):
+    """A checked robot from the settings its measurement depends on, the rest at their defaults."""
+    _object(values, MEASURED_ROBOT_KEYS, "Robot")
+    missing = [key for key in MEASURED_ROBOT_KEYS if key not in values]
+    if missing:
+        raise ValueError(f"Robot needs {', '.join(missing)}")
+    robot = dict(DEFAULT_PROJECT["robot"], **values)
+    check_robot(robot)
+    return robot
+
+
+def measurement_name(robot):
+    """Names what the simulator measured for this robot's drive, for a file name."""
+    frame = "".join(f"-{robot[key]:g}" for key in ROBOT_FRAME) if robot["preset"] in FRAME_PRESETS else ""
+    return f"{robot['preset']}-{robot['traction']}-{robot['tracking']}{frame}"
+
+
+def frame_options(robot):
+    """What vexsim builds the robot's preset with: the frame's size and weight under the cascade robot, nothing
+    for the other drivetrains."""
+    return {key: robot[key] for key in ROBOT_FRAME} if robot["preset"] in FRAME_PRESETS else {}
+
+
+def track_width_in(robot):
+    if robot["preset"] in FRAME_PRESETS:
+        return robot["width_in"] - 2 * FRAME_WHEEL_INSET_IN
+    return PRESETS[robot["preset"]]["track_width_in"]
+
+
+def robot_label(robot):
+    """The drivetrain in words, with the cascade robot's weight, its frame when it is not the owner's 15 x 12.5 in,
+    and its claw when it is on the back."""
+    label = PRESETS[robot["preset"]]["label"]
+    if robot["preset"] in FRAME_PRESETS:
+        label += f", {robot['mass_lb']:g} lb"
+        if any(robot[key] != ROBOT_FRAME[key]["default"] for key in ("length_in", "width_in")):
+            label += f", {robot['length_in']:g} x {robot['width_in']:g} in frame"
+    return label + (", claw on the back" if robot["claw_end"] == "back" else "")
 
 
 def check_traction(preset, traction, where):
@@ -702,7 +791,7 @@ def default_project():
 def config():
     """Everything the page needs to draw its forms."""
     return dict(format=FORMAT, version=VERSION, game_fields=GAME_FIELDS, presets=PRESETS, tracking=TRACKING,
-                traction=TRACTION, other_robots=OTHER_ROBOTS,
+                traction=TRACTION, robot_build=ROBOT_BUILD, other_robots=OTHER_ROBOTS,
                 heading_sources=HEADING_SOURCES, gains=GAINS, slew=SLEW, fields=FIELDS, step_types=STEP_TYPES, chain=CHAIN,
                 actions=ACTIONS, preload=PRELOAD,
                 path_defaults=PATH_DEFAULTS, conditions=CONDITIONS, repeat=REPEAT, limits=LIMITS,

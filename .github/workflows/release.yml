@@ -56,7 +56,9 @@ jobs:
 
       - name: Install the PROS CLI
         run: |
-          pip install pros-cli
+          # pros-cli 3.5.6 imports sentry_sdk.configure_scope, which
+          # sentry-sdk 3 removed.
+          pip install pros-cli "sentry-sdk<3"
           python -c "import pros, os, importlib.metadata as m; open(os.path.join(os.path.dirname(pros.__file__), '..', 'version'), 'w').write(m.version('pros-cli'))"
 
       - name: Build the template
