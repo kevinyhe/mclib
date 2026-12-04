@@ -16,7 +16,7 @@
     <label class="routine-name"><span class="sr-only">Routine name</span><input id="routine-name" maxlength="80" autocomplete="off" title="Name of this routine. It goes into saved files and names the exported C++ function: Left side becomes runLeftSide()."></label>
     <nav class="toolbar" aria-label="Project">
       <button id="new-project" title="Start a new routine with one empty path (keeps the robot settings)">New</button>
-      <button id="open-project" title="Open a routine saved as JSON">Open…</button>
+      <button id="open-project" title="Open a routine saved as JSON, or a C++ file to import">Open…</button>
       <button id="save-project" title="Download this routine as a JSON file">Save</button>
       <button id="example-picker" class="menu-button" aria-haspopup="menu" aria-expanded="false" title="Open an example routine">Examples</button>
       <span class="divider"></span>
@@ -24,8 +24,9 @@
       <button id="redo" title="Redo (Ctrl+Shift+Z)">Redo</button>
       <span class="divider"></span>
       <button id="mirror-picker" class="menu-button" aria-haspopup="menu" aria-expanded="false" title="Flip the whole routine for the other side of the field">Mirror</button>
+      <button id="import-cpp" title="Read a routine from mclib C++: a file the planner exported, or code you wrote">Import C++</button>
       <button id="export-cpp" title="Write the routine into your robot project as mclib C++">Export C++</button>
-      <input id="open-file" type="file" accept="application/json,.json" hidden>
+      <input id="open-file" type="file" accept="application/json,.json,.cpp,.cc,.cxx,.hpp,.h" hidden>
     </nav>
     <div class="run-area">
       <div id="engine-pill" class="pill" role="status" title="Planning needs mclib compiled and the robot measured">Starting…</div>
@@ -154,6 +155,19 @@
     <div class="dialog-foot"><button id="cpp-copy">Copy this file</button><button id="cpp-download">Download this file</button><button data-close>Close</button></div>
   </dialog>
 
+  <dialog id="import-dialog" class="dialog wide">
+    <div class="dialog-head"><h2>Import C++</h2><button class="close" data-close aria-label="Close">×</button></div>
+    <p class="note">Choose a C++ file or paste the code of one routine, then press Import. The steps come from the calls in the code, in order. A file the planner exported ends with a settings line that also brings back its robot, field and conditions. Other code keeps those from the routine that is open.</p>
+    <div class="import-pick">
+      <button id="import-choose">Choose a file…</button>
+      <span id="import-source"></span>
+      <input id="import-file" type="file" accept=".cpp,.cc,.cxx,.hpp,.h" hidden>
+    </div>
+    <textarea id="import-code" spellcheck="false" aria-label="C++ to import" placeholder="void runLeftSide() {&#10;  driveTo(24_in, 2000_ms);&#10;  turnToAngle(90_deg, 1500_ms);&#10;}"></textarea>
+    <div id="import-report" class="import-report" role="status" hidden></div>
+    <div class="dialog-foot"><button id="import-run" class="primary">Import</button><button data-close>Close</button></div>
+  </dialog>
+
   <dialog id="help-dialog" class="dialog">
     <div class="dialog-head"><h2>How to use the planner</h2><button class="close" data-close aria-label="Close">×</button></div>
     <ol class="howto">
@@ -161,7 +175,7 @@
       <li><b>Shape it.</b> Drag points to move them. Select a point to show its curve handles; drag a handle to set the heading there and how wide the curve is.</li>
       <li><b>Set speeds.</b> Select a point to set the speed limit and direction of the section that ends at it. The path colour shows the planned speed: blue is slow, red is fast.</li>
       <li><b>Run.</b> Press Run simulation. vexsim drives the robot with mclib's C++. Each step is checked against its target.</li>
-      <li><b>Export.</b> Save keeps the routine as JSON. Export C++ writes the routine into your robot project as its own function, with the two lines that add it to your selector.</li>
+      <li><b>Export.</b> Save keeps the routine as JSON. Export C++ writes the routine into your robot project as its own function, with the two lines that add it to your selector. Import C++ reads a routine back from that file, or from mclib code you wrote.</li>
     </ol>
     <h3>Keyboard and mouse</h3>
     <table id="shortcut-table" class="shortcut-table"></table>

@@ -96,6 +96,9 @@ constexpr std::uint32_t kClawStrokeMs = 170;
 // The roller's motor turns its axle through 12:36 chain.
 constexpr double kRollerMotorTurnsPerTurn = 3.0;
 
+// Which end of the robot the roller is on: the end away from the claw.
+enum class RollerEnd { Back, Front };
+
 // Something to do while a motion runs: move a mechanism to a preset when the
 // step starts, once the robot is `value` inches from where the step started,
 // `value` milliseconds after it started, or when the motion ends.
@@ -195,13 +198,16 @@ class Rig {
   }
 
   // Turns the roller `roller_degrees` at `volts`, then stops it. Positive
-  // volts take the flaps behind the axle up, which turns a Toggle's top
-  // toward the wall. Each flap that turns a Toggle pushes the robot off the
-  // wall, so the drive pushes back at `press_volts` the whole time.
+  // volts take the flaps on the wall's side of the axle up, which turns a
+  // Toggle's top toward the wall. Each flap that turns a Toggle pushes the
+  // robot off the wall, so the drive pushes back at `press_volts` the whole
+  // time: backward with the roller on the robot's back, forward with it on
+  // the front.
   MoveResult spinRoller(mclib::control::DriveHardware& drive, double roller_degrees, double volts,
-                        double press_volts, std::uint32_t timeout_ms) {
+                        double press_volts, std::uint32_t timeout_ms, RollerEnd roller_end = RollerEnd::Back) {
     const double start = rollerDegrees();
-    drive.setDriveVoltage(-press_volts, -press_volts);
+    const double toward_wall_volts = roller_end == RollerEnd::Back ? -press_volts : press_volts;
+    drive.setDriveVoltage(toward_wall_volts, toward_wall_volts);
     m_roller_volts(volts);
     const std::uint32_t started = mclib::time::millis();
     MoveResult result = MoveResult::TimedOut;

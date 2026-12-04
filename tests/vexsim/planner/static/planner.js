@@ -63,6 +63,7 @@
     planTimer: null,
     engine: null,
     engineTimer: null,
+    robotDrawings: new Map(),
     runs: [],
     activeRuns: new Map(),
     shown: null,
@@ -283,7 +284,42 @@
   }
 
   const preset = () => state.config.presets[state.project.robot.preset];
-  const trackWidth = () => preset().track_width_in;
+  // The Override cascade robot's drivetrains sit under its own frame, which has a length and a width.
+  const hasOwnFrame = (robot) => state.config.robot_build.frame_presets.includes(robot.preset);
+  const trackWidth = () => {
+    const robot = state.project.robot;
+    return hasOwnFrame(robot) ? robot.width_in - 2 * state.config.robot_build.wheel_inset_in : preset().track_width_in;
+  };
+  const bodySize = () => {
+    const robot = state.project.robot;
+    return hasOwnFrame(robot) ? { body_length_in: robot.length_in, body_width_in: robot.width_in } : preset();
+  };
+  const measuredSettings = (robot) => Object.fromEntries(state.config.robot_build.measured_keys.map((key) => [key, robot[key]]));
+  const measuredQuery = (robot) => new URLSearchParams(measuredSettings(robot)).toString();
+  // Which way the claw's end of the robot faces: its heading, or the opposite with the claw on its back.
+  const clawHeading = (robot, heading) => (robot.claw_end === "back" ? heading + 180 : heading);
+  // The robot the shown run was simulated with. A run just started has not sent its project back yet: it is the
+  // routine on the page. A run saved before robots had a frame size and a claw end ran on the owner's frame with
+  // the claw on the front, which are the new routine's.
+  const runRobot = () => ({ ...state.config.default_project.robot, ...(state.shown.project ?? state.project).robot });
+  const robotDrawingKey = (robot) => `${robot.preset} ${robot.length_in} ${robot.width_in}`;
+
+  // The cascade robot as drawn on a robot's frame, or null while the planner is still sending it. The other
+  // drivetrains carry it at the owner's frame size, which came with the field.
+  function robotDrawing(robot = state.project.robot) {
+    if (!hasOwnFrame(robot)) return state.config.field_drawings.override.robot;
+    const key = robotDrawingKey(robot);
+    if (!state.robotDrawings.has(key)) {
+      state.robotDrawings.set(key, null);
+      api(`/api/robot-drawing?${measuredQuery(robot)}`).then((answer) => {
+        if (!answer.ok) throw new Error(answer.data.error);
+        state.robotDrawings.set(key, answer.data);
+        drawField();
+        sync3d();
+      }).catch((error) => log(`Could not draw the robot: ${error.message}`, "error"));
+    }
+    return state.robotDrawings.get(key);
+  }
   const stepInfo = (step) => state.config.step_types[step.type];
   const selectedStep = () => state.project.steps[state.selected];
   const poses = () => designedPoses(state.project, trackWidth());
@@ -584,14 +620,15 @@
   async function checkEngine() {
     clearTimeout(state.engineTimer);
     const robot = state.project.robot;
+    const measured = measuredSettings(robot);
     try {
-      let answer = await api(`/api/engine?preset=${robot.preset}&tracking=${robot.tracking}&traction=${robot.traction}`);
+      let answer = await api(`/api/engine?${measuredQuery(robot)}`);
       if (answer.ok && !answer.data.ready && answer.data.task?.status !== "running" && answer.data.task?.status !== "error") {
-        answer = await api("/api/prepare", { method: "POST", body: { preset: robot.preset, tracking: robot.tracking, traction: robot.traction } });
+        answer = await api("/api/prepare", { method: "POST", body: measured });
         if (answer.ok) log(`Preparing to plan for ${preset().label}: compiling mclib and measuring the robot.`);
       }
       if (!answer.ok) throw new Error(answer.data.error);
-      const wasReady = state.engine?.ready && state.engine.preset === robot.preset && state.engine.tracking === robot.tracking && state.engine.traction === robot.traction;
+      const wasReady = state.engine?.ready && Object.entries(measured).every(([key, value]) => state.engine[key] === value);
       state.engine = answer.data;
       if (state.engine.ready && !wasReady) {
         const ff = state.engine.feedforward;
@@ -834,7 +871,7 @@
       case "wall_reset": return `set odometry to ${p(step.x, step.y)}, ${trim(step.heading)}°`;
       case "lift": return `to ${state.config.fields.lift_preset.choices[step.lift_preset]}`;
       case "claw": return state.config.fields.claw_preset.choices[step.claw_preset];
-      case "roller": return `${trim(step.roller_deg)}° at ${trim(step.roller_volts)} V, pressing back at ${trim(step.press_volts)} V`;
+      case "roller": return `${trim(step.roller_deg)}° at ${trim(step.roller_volts)} V, pressing ${state.project.robot.claw_end === "back" ? "forward" : "back"} at ${trim(step.press_volts)} V`;
       case "match_load": return `${state.config.fields.loader.choices[step.loader]}: ${state.config.fields.match_load_pin.choices[step.match_load_pin]}`;
       case "wait": return `${fmt(step.wait_ms / 1000, 2)} s`;
       default: return "";
@@ -1973,6 +2010,7 @@
     const project = state.project;
     const config = state.config;
     const robot = project.robot;
+    const build = config.robot_build;
     const groupForm = (group, schema) => element("div", { class: "form" }, ...Object.entries(schema).map(([key, info]) =>
       numberInput({ label: info.label, unit: info.unit, value: project[group][key], min: info.low ?? 0, max: info.high ?? 100, step: info.step ?? 0.01, help: info.help,
         onCommit: (value) => edit(() => { project[group][key] = key === "noise_seed" ? Math.round(value) : value; }) })));
@@ -1987,6 +2025,7 @@
             if (value !== "override") {
               project.preload = "none";
               project.other_robots = [];
+              robot.claw_end = "front";
               state.drawingPathFor = null;
             }
           }, { replan: false })),
@@ -1999,9 +2038,15 @@
             edit(() => {
               robot.preset = value;
               if (!tractionChoices(value).some(([key]) => key === robot.traction)) robot.traction = "none";
+              if (!hasOwnFrame(robot)) for (const [key, info] of Object.entries(build.frame)) robot[key] = info.default;
             });
             robotChanged();
           }),
+        ...(hasOwnFrame(robot) ? Object.entries(build.frame).map(([key, info]) =>
+          numberInput({ label: info.label, unit: info.unit, value: robot[key], min: info.low, max: info.high, step: info.step, help: info.help,
+            onCommit: (value) => { edit(() => { robot[key] = value; }); robotChanged(); } })) : []),
+        project.field === "override" ? selectInput(build.claw_end.label, robot.claw_end, Object.entries(build.claw_end.choices), build.claw_end.help,
+          (value) => edit(() => { robot.claw_end = value; }, { replan: false })) : null,
         selectInput("Traction wheels", robot.traction, tractionChoices(robot.preset),
           "Which driven wheels are traction wheels; the rest are omnis. Traction wheels grip sideways, so the robot slides less in turns but turns slower.",
           (value) => { edit(() => { robot.traction = value; }); robotChanged(); }),
@@ -2235,11 +2280,13 @@
   }
 
   // The preload hangs in the closed claw by its flange (SG5).
-  function designPreload(drawing) {
-    if (state.project.preload === "none") return [];
+  function designPreload() {
+    const shape = robotDrawing();
+    if (state.project.preload === "none" || !shape) return [];
     const start = state.project.start;
-    const preload = drawing.robot.preloads[state.project.preload];
-    const forward = along(start.heading, 1), left = along(start.heading - 90, 1);
+    const preload = shape.preloads[state.project.preload];
+    const facing = clawHeading(state.project.robot, start.heading);
+    const forward = along(facing, 1), left = along(facing - 90, 1);
     const [axisForward, axisLeft, axisUp] = preload.axis;
     return [{ id: "preload", kind: "pin", colors: ["red", "yellow"],
       pose: [start.x + forward.x * preload.forward_in + left.x * preload.left_in,
@@ -2253,7 +2300,7 @@
     const drawing = fieldDrawing();
     if (state.project.field !== "override" || !drawing?.pieces) return [];
     const list = runPieceList();
-    if (!list) return [...drawing.pieces, ...designPreload(drawing)];
+    if (!list) return [...drawing.pieces, ...designPreload()];
     const frames = trace();
     const index = frameIndexAt(frames, state.time);
     let cache = state.pieceCache;
@@ -2333,16 +2380,17 @@
   const CASCADE_FILL = { drivetrain: "#d5d9df", lift: "#9aa1ab", "roller post": "#9aa1ab", "roller axle": "#3a414c",
     roller: "#6f7783", "roller flap": "#1c1e22", claw: "#3a414c", carriage: "rgba(179,38,46,.55)" };
 
-  function drawCascade(ctx, pose, gapIn) {
-    const robot = fieldDrawing()?.robot;
-    if (state.project.field !== "override" || !robot) return;
+  function drawCascade(ctx, pose, gapIn, robot) {
+    if (state.project.field !== "override") return;
+    const shape = robotDrawing(robot);
+    if (!shape) return;
     const scale = state.view.scale;
     const p = toScreen(pose);
-    const closing = (robot.claw.open_gap_in - gapIn) / 2;
+    const closing = (shape.claw.open_gap_in - gapIn) / 2;
     ctx.save();
     ctx.translate(p.x, p.y);
-    ctx.rotate(pose.heading * Math.PI / 180);
-    for (const part of robot.parts) {
+    ctx.rotate(clawHeading(robot, pose.heading) * Math.PI / 180);
+    for (const part of shape.parts) {
       if (!(part.name in CASCADE_FILL)) throw new Error(`no colour for the robot's ${part.name}`);
       ctx.fillStyle = CASCADE_FILL[part.name];
       const inward = -part.jaw_side * closing;
@@ -2440,7 +2488,7 @@
   }
 
   function drawRobot(ctx, pose, { fill = null, stroke = "#18202c", dash = [], width = 1.5, size = null } = {}) {
-    const body = size ?? preset();
+    const body = size ?? bodySize();
     const p = toScreen(pose);
     const length = body.body_length_in * state.view.scale, breadth = body.body_width_in * state.view.scale;
     ctx.save();
@@ -2677,7 +2725,7 @@
     }
     const tip = along(state.project.start.heading, HEADING_KNOB_IN);
     knobs.push({ kind: "start-heading", at: { x: state.project.start.x + tip.x, y: state.project.start.y + tip.y } });
-    knobs.push({ kind: "start", at: state.project.start, radius: Math.min(preset().body_width_in, preset().body_length_in) / 2 });
+    knobs.push({ kind: "start", at: state.project.start, radius: Math.min(bodySize().body_width_in, bodySize().body_length_in) / 2 });
     for (const robot of state.project.other_robots) {
       knobs.push({ kind: "other-robot-start", role: robot.role, at: robot, radius: Math.min(robot.length_in, robot.width_in) / 2 });
     }
@@ -2820,7 +2868,7 @@
     if (state.layers.odometry && !frame.coordinate_reset) drawRobot(ctx, { x: frame.estimated_x, y: frame.estimated_y, heading: frame.estimated_heading }, { stroke: "#e07b00", dash: [4, 3], size });
     if (state.layers.truth) drawRobot(ctx, { x: frame.true_x, y: frame.true_y, heading: frame.true_heading }, { fill: "rgba(255,255,255,.82)", stroke: "#18202c", width: 2, size });
     if (state.layers.truth) drawOtherRobotsReplay(ctx, frame);
-    if (state.layers.truth && Number.isFinite(frame.claw_gap_in)) drawCascade(ctx, { x: frame.true_x, y: frame.true_y, heading: frame.true_heading }, frame.claw_gap_in);
+    if (state.layers.truth && Number.isFinite(frame.claw_gap_in)) drawCascade(ctx, { x: frame.true_x, y: frame.true_y, heading: frame.true_heading }, frame.claw_gap_in, runRobot());
     if (Number.isFinite(frame.controller_carrot_x)) {
       const p = toScreen({ x: frame.controller_carrot_x, y: frame.controller_carrot_y });
       ctx.save();
@@ -2887,8 +2935,9 @@
     if (state.project.steps.length > 1) drawStepTags(ctx, all, placed);
     const start = state.project.start;
     drawRobot(ctx, start, { stroke: "#2563eb", dash: [5, 3], width: 1.6, fill: "rgba(37,99,235,.06)" });
-    if (!state.shown && state.project.field === "override") {
-      drawCascade(ctx, start, fieldDrawing().robot.claw.open_gap_in);
+    const startShape = robotDrawing();
+    if (!state.shown && state.project.field === "override" && startShape) {
+      drawCascade(ctx, start, startShape.claw.open_gap_in, state.project.robot);
     }
     const startTip = along(start.heading, HEADING_KNOB_IN);
     polyline(ctx, [start, { x: start.x + startTip.x, y: start.y + startTip.y }], "rgba(37,99,235,.6)", 1.2);
@@ -3126,8 +3175,17 @@
     status.textContent = message;
     status.hidden = !message;
     if (state.viewer.ready) {
-      const others = (state.shown?.project?.other_robots ?? []).map((robot) => ({ ...robot, color: OTHER_ROBOT_COLORS[robot.role] }));
-      $("viewer3d").contentWindow.postMessage({ type: "mclib-vexsim-frame", frame: state.shown ? frame : null,
+      const viewer = $("viewer3d").contentWindow;
+      const robot = state.shown ? runRobot() : state.project.robot;
+      const shape = robotDrawing(robot);
+      if (!shape) return;
+      const robotKey = `${robotDrawingKey(robot)} ${robot.claw_end}`;
+      if (state.viewer.robotKey !== robotKey) {
+        viewer.postMessage({ type: "mclib-vexsim-robot", key: robotKey, shape, claw_end: robot.claw_end }, location.origin);
+        state.viewer.robotKey = robotKey;
+      }
+      const others = (state.shown?.project?.other_robots ?? []).map((other) => ({ ...other, color: OTHER_ROBOT_COLORS[other.role] }));
+      viewer.postMessage({ type: "mclib-vexsim-frame", frame: state.shown ? frame : null,
         pieces: piecesNow(), playing: state.playing, live: shownIsRunning(), others }, location.origin);
     }
   }
@@ -3665,6 +3723,84 @@
     log(`Wrote ${answer.data.function}() into ${answer.data.folder}.`, "ok");
   }
 
+  const CPP_FILE = /\.(cpp|cc|cxx|hpp|h)$/i;
+
+  function showImportReport(kind, children) {
+    const box = $("import-report");
+    box.className = `import-report ${kind}`;
+    box.replaceChildren(...children);
+    box.hidden = false;
+  }
+
+  function openImport() {
+    $("import-report").hidden = true;
+    if (!$("import-dialog").open) $("import-dialog").showModal();
+  }
+
+  function importReport(data) {
+    const steps = data.project.steps.length;
+    const unread = data.unread.length;
+    const summary = [
+      element("p", {
+        class: "import-summary",
+        text: `Imported ${steps} ${steps === 1 ? "step" : "steps"} from ${data.function}() as “${data.project.name}”. Undo brings back the routine you had.`,
+      }),
+      element("p", {
+        text: data.settings_line
+          ? "The planner's settings line was found. The robot, the field, the conditions and the automatic values are the ones the routine was exported with."
+          : "The code has no planner settings line. The robot, the field and the conditions were kept from the routine that was open.",
+      }),
+      ...data.notes.map((note) => element("p", { text: note })),
+    ];
+    if (!unread) return [...summary, element("p", { text: "Every line of the routine was read." })];
+    return [
+      ...summary,
+      element("p", { text: `${unread === 1 ? "1 line is" : `${unread} lines are`} not in the routine as the code has ${unread === 1 ? "it" : "them"}:` }),
+      element("ul", {}, data.unread.map((entry) =>
+        element("li", {}, `Line ${entry.line}: `, element("code", { text: entry.text }), ` ${entry.why}`))),
+    ];
+  }
+
+  async function importCpp() {
+    const button = $("import-run");
+    if (button.disabled) return;
+    const code = $("import-code").value;
+    if (!code.trim()) {
+      showImportReport("bad", [element("p", { text: "Choose a file or paste the C++ of one routine first." })]);
+      return;
+    }
+    const body = { code, project: clone(state.project) };
+    const largest = state.config.limits.max_body_bytes;
+    if (new TextEncoder().encode(JSON.stringify(body)).length > largest) {
+      showImportReport("bad", [element("p", { text: `This code is too long to import: Import C++ takes about ${Math.floor(largest / 1024)} KB. Paste only the routine's function, from void to its last }.` })]);
+      return;
+    }
+    button.disabled = true;
+    button.textContent = "Importing…";
+    let answer;
+    try {
+      answer = await api("/api/import", { method: "POST", body });
+    } finally {
+      button.disabled = false;
+      button.textContent = "Import";
+    }
+    if (!answer.ok) {
+      showImportReport("bad", [element("p", { text: answer.data.error })]);
+      return;
+    }
+    replaceProject(answer.data.project);
+    showImportReport(answer.data.unread.length ? "warn" : "ok", importReport(answer.data));
+    log(`Imported ${answer.data.function}() from C++.`, "ok");
+  }
+
+  function openFile(name, text) {
+    if (!CPP_FILE.test(name)) return openText(text, name);
+    $("import-code").value = text;
+    $("import-source").textContent = name;
+    openImport();
+    return importCpp();
+  }
+
   function bindControls() {
     $("routine-name").addEventListener("change", () => {
       const name = $("routine-name").value.trim();
@@ -3681,7 +3817,7 @@
     $("open-file").addEventListener("change", async () => {
       const file = $("open-file").files[0];
       $("open-file").value = "";
-      if (file) openText(await file.text(), file.name);
+      if (file) openFile(file.name, await file.text());
     });
     $("save-project").addEventListener("click", () => {
       download(fileName("json"), `${JSON.stringify(state.project, null, 2)}\n`, "application/json");
@@ -3702,6 +3838,7 @@
     $("undo").addEventListener("click", undo);
     $("redo").addEventListener("click", redo);
     $("export-cpp").addEventListener("click", exportCpp);
+    $("import-cpp").addEventListener("click", openImport);
     $("run").addEventListener("click", runSimulation);
     $("cancel-run").addEventListener("click", cancelRun);
     $("start-card").addEventListener("click", () => { state.tab = "robot"; renderAll(); });
@@ -3779,6 +3916,17 @@
     $("cpp-download").addEventListener("click", () => download(exported.tabs[exported.shown].download, $("cpp-code").value, "text/x-c++src"));
     $("cpp-write").addEventListener("click", writeExport);
     $("cpp-folder").addEventListener("keydown", (event) => { if (event.key === "Enter") writeExport(); });
+    $("import-choose").addEventListener("click", () => $("import-file").click());
+    $("import-file").addEventListener("change", async () => {
+      const file = $("import-file").files[0];
+      $("import-file").value = "";
+      if (!file) return;
+      $("import-code").value = await file.text();
+      $("import-source").textContent = file.name;
+      $("import-report").hidden = true;
+    });
+    $("import-code").addEventListener("input", () => { $("import-source").textContent = ""; });
+    $("import-run").addEventListener("click", importCpp);
     window.addEventListener("resize", () => closePopover());
     new ResizeObserver(() => relayout()).observe($("field-wrap"));
     window.addEventListener("message", (event) => {

@@ -11,14 +11,16 @@ import threading
 import time
 import unittest
 from unittest import mock
+from urllib.parse import urlencode
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import server  # noqa: E402
-from project import LIMITS, ProjectError, validate_project  # noqa: E402
+from project import LIMITS, PRESETS, ROBOT_FRAME, ProjectError, validate_project  # noqa: E402
 
-ONE_POINT = dict(steps=[dict(type="path", points=[dict(x=0, y=0)], sections=[dict(speed_percent=None, reverse=False)])])
+OWNERS_FRAME = {key: info["default"] for key, info in ROBOT_FRAME.items()}
+ONE_POINT =dict(steps=[dict(type="path", points=[dict(x=0, y=0)], sections=[dict(speed_percent=None, reverse=False)])])
 
 
 class StubPlanner:
@@ -27,11 +29,14 @@ class StubPlanner:
         self.field_drawings = dict(override=dict(half_in=70.2), open=None)
         self.submitted = []
 
-    def engine_state(self, preset, tracking, traction):
-        return dict(preset=preset, tracking=tracking, traction=traction, ready=False, task=None)
+    def engine_state(self, robot):
+        return dict(robot, ready=False, task=None)
 
-    def prepare(self, preset, tracking, traction):
-        return dict(preset=preset, tracking=tracking, traction=traction, ready=False, task=dict(status="running"))
+    def prepare(self, robot):
+        return dict(robot, ready=False, task=dict(status="running"))
+
+    def robot_drawing(self, robot):
+        return dict(drawn_for=[robot["preset"], robot["length_in"], robot["width_in"]])
 
     def plan(self, raw):
         validate_project(raw)
@@ -124,7 +129,7 @@ class HttpTests(unittest.TestCase):
                           "points_arcs_and_swing", "keep_moving", "path_settings_and_gains", "worn_field",
                           "no_inertial_sensor", "override_wall_reset", "override_center_goal",
                           "override_lift_heights", "traction_wheels", "override_other_robots", "curve_to_pose",
-                          "fifty_five_watt_drive"})
+                          "fifty_five_watt_drive", "override_55w_claw_on_back"})
         status, project = self.json("GET", "/api/examples/s_curve")
         self.assertEqual(status, 200)
         self.assertNotIn("description", project)
@@ -179,12 +184,41 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/runs", b"{}", {"Content-Type": "text/plain"})[0], 400)
         self.assertEqual(self.request("POST", "/api/runs", b'{"name": "a", "name": "b"}')[0], 400)
         self.assertEqual(self.status_for_declared_length(LIMITS["max_body_bytes"] + 1), 413)
-        self.assertEqual(self.request("POST", "/api/prepare", dict(preset="huge", tracking="two", traction="none"))[0],
-                         400)
-        self.assertEqual(self.request("POST", "/api/prepare", dict(preset="six_motor_450", tracking="two"))[0], 400)
-        self.assertEqual(self.request("POST", "/api/prepare",
-                                      dict(preset="four_motor_450", tracking="two", traction="middle"))[0], 400)
+        for bad in (dict(OWNERS_FRAME, preset="huge", tracking="two", traction="none"),
+                    dict(OWNERS_FRAME, preset="six_motor_450", tracking="two"),
+                    dict(OWNERS_FRAME, preset="four_motor_450", tracking="two", traction="middle"),
+                    dict(preset="six_motor_450", tracking="two", traction="none"),
+                    dict(OWNERS_FRAME, preset="six_motor_450", tracking="two", traction="none", claw_end="back"),
+                    ["six_motor_450", "two", "none"]):
+            self.assertEqual(self.request("POST", "/api/prepare", bad)[0], 400, bad)
         self.assertEqual(self.request("POST", f"/api/runs/{'a' * 32}/cancel", dict(now=True))[0], 400)
+
+    def test_the_engine_and_the_robot_drawing_take_the_robots_frame(self):
+        measured = dict(preset="override_cascade_55w", tracking="horizontal", traction="none", length_in=16,
+                        width_in=13.5, mass_lb=15.25)
+        status, answer = self.json("GET", f"/api/engine?{urlencode(measured)}")
+        self.assertEqual(status, 200)
+        self.assertEqual({key: answer[key] for key in measured}, measured)
+        self.assertEqual(self.json("GET", f"/api/robot-drawing?{urlencode(measured)}"),
+                         (200, dict(drawn_for=["override_cascade_55w", 16, 13.5])))
+        status, answer = self.json("POST", "/api/prepare", measured)
+        self.assertEqual((status, answer["mass_lb"], answer["task"]), (202, 15.25, dict(status="running")))
+
+    def test_the_engine_says_what_is_wrong_with_a_robot(self):
+        measured = dict(preset="override_cascade", tracking="horizontal", traction="none", **OWNERS_FRAME)
+        for change, message in ((dict(length_in=30), "Robot: Frame length must be between 12 and 18 in, not 30"),
+                                (dict(width_in="wide"), "Robot: Frame width must be a number"),
+                                (dict(mass_lb="nan"), "Robot: Weight must be a number"),
+                                (dict(preset="six_motor_450", mass_lb=16),
+                                 "Robot: only the Override cascade robot takes another weight. Choose one of its "
+                                 "drivetrains (override_cascade, override_cascade_55w), or leave length_in, "
+                                 "width_in, mass_lb out"),
+                                (dict(preset="huge"), "Robot preset must be one of: " + ", ".join(PRESETS))):
+            for path in ("/api/engine", "/api/robot-drawing"):
+                self.assertEqual(self.json("GET", f"{path}?{urlencode(dict(measured, **change))}"),
+                                 (400, dict(error=message)), (path, change))
+        self.assertEqual(self.json("GET", "/api/engine?preset=override_cascade&tracking=horizontal&traction=none"),
+                         (400, dict(error="Robot needs length_in, width_in, mass_lb")))
 
     def test_serves_only_the_page_files(self):
         status, content_type, page = self.request("GET", "/")
@@ -554,6 +588,96 @@ class WriteExportTests(unittest.TestCase):
         self.assertEqual(server.local_path(r"C:\Users\you\robot"), Path("/mnt/c/Users/you/robot"))
         self.assertEqual(server.local_path("d:/robot"), Path("/mnt/d/robot"))
         self.assertEqual(server.local_path("/home/you/robot"), Path("/home/you/robot"))
+
+
+HAND_WRITTEN_DRIVE = "void runLeftSide() {\n  driveTo(24_in, 2000_ms);\n  intake.move(127);\n}\n"
+HAND_WRITTEN_PATH = """void runLeftSide() {
+  const auto plan = path_planner::planSections({{{0, -48}, {0, -40}, {0, -32}, {0, -24}, 30, false}}, limits);
+  path_planner::followSections(plan, follow, 3000_ms, 12_V);
+}
+"""
+
+
+class ImportCppTests(unittest.TestCase):
+    """POST /api/import on a planner that has measured no robot."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.planner = server.Planner(Path(self.folder.name), Path(self.folder.name))
+        self.server = server.LocalServer(0, self.planner)
+        threading.Thread(target=self.server.serve_forever, kwargs=dict(poll_interval=.05), daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.folder.cleanup()
+
+    def post(self, body, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        connection.request("POST", "/api/import", body=json.dumps(body).encode(),
+                           headers={"Content-Type": "application/json", **(headers or {})})
+        response = connection.getresponse()
+        answer = json.loads(response.read())
+        connection.close()
+        return response.status, answer
+
+    def test_an_exported_file_comes_back_as_its_routine_whatever_routine_is_open(self):
+        routine = validate_project(LIFT_ROUTINE)
+        code = server.export(routine)["files"][0]["code"]
+        status, answer = self.post(dict(code=code, project=ONE_POINT))
+        self.assertEqual(status, 200)
+        self.assertEqual(answer, dict(project=routine, unread=[], notes=[], settings_line=True,
+                                      function="runLiftCheck"))
+
+    def test_code_with_no_settings_line_is_read_onto_the_open_routine(self):
+        status, answer = self.post(dict(code=HAND_WRITTEN_DRIVE, project=LIFT_ROUTINE))
+        self.assertEqual(status, 200)
+        open_routine = validate_project(LIFT_ROUTINE)
+        self.assertEqual(answer["project"], dict(open_routine, name="Left side", steps=[dict(
+            type="drive", note="", distance=24, timeout_ms=2000, volts=12, chain=False, actions=[],
+            min_volts=None)]))
+        self.assertEqual((answer["settings_line"], answer["function"]), (False, "runLeftSide"))
+        self.assertEqual(answer["unread"], [dict(line=3, text="intake.move(127)",
+                                                 why="The planner has no step for this.")])
+
+    def test_a_hand_written_path_takes_its_speeds_from_the_open_routines_measured_robot(self):
+        status, answer = self.post(dict(code=HAND_WRITTEN_PATH, project=LIFT_ROUTINE))
+        self.assertEqual(status, 400)
+        self.assertEqual(answer, dict(error=(
+            "This code has a path or a moveToPose() step and no planner settings line. To read their speeds the "
+            "planner needs the top speed of the robot in the editor, and it has not measured that robot yet. Wait "
+            "until the planner has measured the robot, then import again.")))
+        measured = dict(fingerprint="f", compiled=True, feedforward=dict(ks=.6, kv=.13, top_ips=75, track_in=13))
+        with mock.patch.object(server, "readiness", return_value=measured) as readiness:
+            status, answer = self.post(dict(code=HAND_WRITTEN_PATH, project=LIFT_ROUTINE))
+        self.assertEqual(status, 200)
+        self.assertEqual(readiness.call_args.args,
+                         (self.planner.vexsim, self.planner.cache, validate_project(LIFT_ROUTINE)["robot"]))
+        self.assertEqual(answer["project"]["steps"][0]["sections"], [dict(speed_percent=40, reverse=False)])
+        self.assertEqual(answer["unread"], [])
+
+    def test_code_that_breaks_a_rule_is_refused_with_its_line_and_no_step_of_the_open_routine(self):
+        status, answer = self.post(dict(code="void runFar() {\n  driveTo(24_in, 2000_ms, false);\n}\n",
+                                        project=LIFT_ROUTINE))
+        self.assertEqual(status, 400)
+        self.assertEqual(answer, dict(error=(
+            "Step 1 (Drive straight): cannot keep moving into the next step. The last step has to stop: there is "
+            "no next step to keep moving into. That step is at line 2 of the code.")))
+
+    def test_refuses_what_is_not_code_and_an_open_routine(self):
+        for body in (dict(code=HAND_WRITTEN_DRIVE), dict(code=5, project=LIFT_ROUTINE), [HAND_WRITTEN_DRIVE],
+                     dict(code=HAND_WRITTEN_DRIVE, project=LIFT_ROUTINE, folder="robot")):
+            self.assertEqual(self.post(body), (400, dict(
+                error="Send the C++ code as text and the routine that is open.")), body)
+        status, answer = self.post(dict(code=HAND_WRITTEN_DRIVE, project=dict(steps=[dict(type="warp")])))
+        self.assertEqual((status, answer["step"]), (400, 0))
+        status, answer = self.post(dict(code="int main() {}", project=LIFT_ROUTINE))
+        self.assertEqual(status, 400)
+        self.assertIn("No routine was found in this code.", answer["error"])
+        self.assertEqual(self.post(dict(code=HAND_WRITTEN_DRIVE, project=LIFT_ROUTINE),
+                                   {"Origin": "http://example.com"})[0], 403)
+        too_long = dict(code="// " + "x" * LIMITS["max_body_bytes"], project=LIFT_ROUTINE)
+        self.assertEqual(self.post(too_long), (413, dict(error="The request is larger than 256 KiB.")))
 
 
 if __name__ == "__main__":

@@ -33,8 +33,9 @@ from mechanisms import (AUTONOMOUS_S, MECHANISMS, MOVE_RESULTS, CascadeRig, Rule
                         load_match, mechanism_reading, score_summary, start_overlap_error, toggle_events,
                         toggle_faces)
 from geometry import designed_poses, path_layout, section_values, wrap  # noqa: E402
-from project import (LIMITS, MECHANISM_STEPS, PRESETS, RAMSETE_STEPS, STEP_TYPES, STILL_STEPS, TRACKING, TRACTION,  # noqa: E402
-                     ProjectError, carries_speed, check_traction, step_name, step_time_limit, strict_json,
+from project import (LIMITS, MEASURED_ROBOT_KEYS, MECHANISM_STEPS, PRESETS, RAMSETE_STEPS, ROBOT_FRAME,  # noqa: E402
+                     STEP_TYPES, STILL_STEPS, TRACKING, TRACTION, ProjectError, carries_speed, frame_options,
+                     measured_robot, measurement_name, robot_label, step_name, step_time_limit, strict_json,
                      validate_project)
 
 PATH_BRIDGE = HERE / "path_bridge.cpp"
@@ -145,15 +146,15 @@ def build_dir_for(vexsim, cache):
     return fingerprint, Path(cache) / fingerprint[:24]
 
 
-def feedforward_path(build_dir, preset, tracking, traction, suffix=".json"):
-    return Path(build_dir) / f"feedforward-{preset}-{traction}-{tracking}{suffix}"
+def feedforward_path(build_dir, robot, suffix=".json"):
+    return Path(build_dir) / f"feedforward-{measurement_name(robot)}{suffix}"
 
 
-def readiness(vexsim, cache, preset, tracking, traction):
+def readiness(vexsim, cache, robot):
     """What is already done for planning, without loading any C++."""
     fingerprint, build_dir = build_dir_for(vexsim, cache)
     compiled = (build_dir / "complete.json").is_file()
-    measured = feedforward_path(build_dir, preset, tracking, traction)
+    measured = feedforward_path(build_dir, robot)
     return dict(fingerprint=fingerprint, compiled=compiled,
                 feedforward=strict_json(measured.read_text()) if compiled and measured.is_file() else None)
 
@@ -210,22 +211,26 @@ def describe_feedforward(value):
             f"effective track width {value['track_in']:.1f} in.")
 
 
-def measure_feedforward(lib, build_dir, preset, tracking, traction, progress):
+def measure_feedforward(lib, build_dir, robot, progress):
     """measure_feedforward() from run.py, kept next to the library it was
-    measured with, so only the first job for a robot waits for it."""
-    path = feedforward_path(build_dir, preset, tracking, traction)
+    measured with, so only the first job for a robot waits for it. The drive
+    measures the same whichever end the claw is on, so that is not passed."""
+    path = feedforward_path(build_dir, robot)
     if path.is_file():
         value = strict_json(path.read_text())
         progress.skip("measure", "Measured earlier: " + describe_feedforward(value))
         return value
-    label = PRESETS[preset]["label"] + ("" if traction == "none" else f", traction wheels: {TRACTION[traction]}")
+    traction = robot["traction"]
+    label = robot_label(dict(robot, claw_end="front")) + \
+        ("" if traction == "none" else f", traction wheels: {TRACTION[traction]}")
     progress.begin("measure", f"Measuring kS, kV and track width for {label} in the simulator. "
                               "This takes a few seconds, once per robot.")
-    with feedforward_path(build_dir, preset, tracking, traction, ".lock").open("a") as lock:
+    with feedforward_path(build_dir, robot, ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not path.is_file():
             with contextlib.redirect_stdout(sys.stderr):
-                write_json(path, harness.measure_feedforward(lib, preset, tracking, {}, traction))
+                write_json(path, harness.measure_feedforward(lib, robot["preset"], robot["tracking"], {}, traction,
+                                                             frame_options(robot)))
     value = strict_json(path.read_text())
     progress.finish("measure", describe_feedforward(value))
     return value
@@ -338,8 +343,7 @@ def plan(raw, vexsim, cache):
     measured feedforward; prepare() makes both."""
     project = validate_project(raw)
     poses = designed_poses(project)
-    robot = project["robot"]
-    state = readiness(vexsim, cache, robot["preset"], robot["tracking"], robot["traction"])
+    state = readiness(vexsim, cache, project["robot"])
     if not state["compiled"] or state["feedforward"] is None:
         return dict(not_ready=True, error="Speeds are not planned yet: the planner is still compiling mclib "
                                           "or measuring this robot.")
@@ -349,11 +353,13 @@ def plan(raw, vexsim, cache):
     return dict(settings=path_settings(project, state["feedforward"]), plans=plans)
 
 
-def prepare(preset, tracking, traction, vexsim, cache, progress_path):
-    check_traction(preset, traction, "Robot")
+def prepare(measured, vexsim, cache, progress_path):
+    """Compiles mclib and measures the robot with the settings @p measured
+    (project.MEASURED_ROBOT_KEYS)."""
+    robot = measured_robot(measured)
     progress = Progress(progress_path, [("compile", "Compile mclib"), ("measure", "Measure the robot")])
     lib, _, build_dir = load_library(vexsim, cache, progress)
-    return measure_feedforward(lib, build_dir, preset, tracking, traction, progress)
+    return measure_feedforward(lib, build_dir, robot, progress)
 
 
 class Recorder:
@@ -500,19 +506,22 @@ def reading(key, label, message, measured=None, unit=""):
     return dict(id=key, label=label, message=message, measured=measured, unit=unit)
 
 
-def wheel_side(edge):
-    """Which wheels a footprint edge of vexsim's chassis is: front, back, left or right."""
+def wheel_side(edge, back_is_front=False):
+    """Which of the robot's wheels a footprint edge of vexsim's chassis is: front, back, left or right. With
+    @p back_is_front the robot's front is the chassis's back, so each edge is the opposite one."""
+    toward = -1 if back_is_front else 1
     if abs(edge.nx) >= abs(edge.ny):
-        return "front" if edge.nx > 0 else "back"
-    return "left" if edge.ny > 0 else "right"
+        return "front" if toward * edge.nx > 0 else "back"
+    return "left" if toward * edge.ny > 0 else "right"
 
 
 class TipWatch:
     """How far the robot rocks up onto one edge of its wheels in each step,
     and when it falls over."""
 
-    def __init__(self, sim):
+    def __init__(self, sim, back_is_front=False):
         self.sim = sim
+        self.back_is_front = back_is_front
         self.fell_at = None
 
     def watch(self):
@@ -529,7 +538,8 @@ class TipWatch:
         if not tilt.fallen or self.fell_at < started:
             return []
         return [reading("fell", "Fell over",
-                        f"The robot fell over at {self.fell_at:.2f} s. It tipped toward its {wheel_side(tilt.edge)} "
+                        f"The robot fell over at {self.fell_at:.2f} s. It tipped toward its "
+                        f"{wheel_side(tilt.edge, self.back_is_front)} "
                         f"past {math.degrees(tilt.balance):.0f}°, where its centre of mass, "
                         f"{self.sim.chassis.cg_height / INCH:.1f} in up, was over the lowest edge of the robot on "
                         "that side. It lies there for the rest of the run.")]
@@ -540,7 +550,8 @@ class TipWatch:
         tilt = self.sim.dynamics.tilt
         if tilt.fallen or math.degrees(tilt.most) < ROCK_REPORT_DEG:
             return []
-        return [f"The robot rocked {math.degrees(tilt.most):.1f}° onto its {wheel_side(tilt.most_edge)} wheels. "
+        return [f"The robot rocked {math.degrees(tilt.most):.1f}° onto its "
+                f"{wheel_side(tilt.most_edge, self.back_is_front)} wheels. "
                 f"It falls over at {math.degrees(tilt.most_balance):.0f}°."]
 
 
@@ -813,7 +824,8 @@ def physics_bridge(lib, project, placement):
                                    seed=conditions["noise_seed"], tracking_mode=robot["tracking"],
                                    traction=robot["traction"],
                                    tuning=project["gains"], start_pose=standing,
-                                   sim_time_limit=LIMITS["max_simulated_s"])
+                                   sim_time_limit=LIMITS["max_simulated_s"], frame=frame_options(robot),
+                                   back_is_front=robot["claw_end"] == "back")
     if any(placement.values()):
         lib.sim_set_pose(start["x"], start["y"], start["heading"])
     bridge.set_slew(project["slew"]["speed_up_v"], project["slew"]["slow_down_v"])
@@ -914,8 +926,7 @@ def _execute(raw, destination, vexsim, cache, progress):
     robot = project["robot"]
     feedforward = plans = None
     if any(step["type"] in RAMSETE_STEPS for step in project["steps"]):
-        feedforward = measure_feedforward(lib, build_dir, robot["preset"], robot["tracking"], robot["traction"],
-                                          progress)
+        feedforward = measure_feedforward(lib, build_dir, robot, progress)
     else:
         progress.skip("measure", "No path or curve-to-pose steps, so no feedforward is needed.")
     if paths:
@@ -945,7 +956,7 @@ def _execute(raw, destination, vexsim, cache, progress):
         bridge.step_world = rig.step_world if rig else world.step
 
     autonomous = None
-    tips = TipWatch(bridge.sim)
+    tips = TipWatch(bridge.sim, bridge.back_is_front)
     odometry_at_rest = OdometryAtRest(recorder.trace)
 
     def with_world(frame):
@@ -1165,6 +1176,9 @@ def main():
     parser.add_argument("--preset", choices=sorted(PRESETS))
     parser.add_argument("--tracking", choices=sorted(TRACKING))
     parser.add_argument("--traction", choices=sorted(TRACTION))
+    for key, info in ROBOT_FRAME.items():
+        parser.add_argument(f"--{key.replace('_', '-')}", type=float, default=info["default"],
+                            help=f"{info['label']}, {info['unit']}, for the Override cascade robot's drivetrains")
     parser.add_argument("--progress", type=Path)
     parser.add_argument("--vexsim", type=Path, default=ROOT.parent / "vexsim")
     parser.add_argument("--cache", type=Path, required=True)
@@ -1175,8 +1189,8 @@ def main():
         if not args.preset or not args.tracking or not args.traction:
             parser.error("prepare needs --preset, --tracking and --traction")
         try:
-            print(json.dumps(prepare(args.preset, args.tracking, args.traction, args.vexsim, args.cache,
-                                     args.progress)))
+            measured = {key: getattr(args, key) for key in MEASURED_ROBOT_KEYS}
+            print(json.dumps(prepare(measured, args.vexsim, args.cache, args.progress)))
             return 0
         except Exception as error:
             print(f"Prepare failed: {error}", file=sys.stderr)

@@ -127,7 +127,8 @@ kbd {
   z-index: 5;
 }
 .brand { font-weight: 600; font-size: 14px; white-space: nowrap; }
-#routine-name { width: 240px; border-color: transparent; background-color: transparent; font-weight: 500; }
+.routine-name { flex: 1 1 110px; min-width: 110px; max-width: 240px; }
+#routine-name { width: 100%; border-color: transparent; background-color: transparent; font-weight: 500; }
 #routine-name:hover { border-color: var(--border); }
 .toolbar { display: flex; align-items: center; gap: 2px; }
 .toolbar button { border-color: transparent; background: none; padding: 4px 8px; }
@@ -549,6 +550,18 @@ details.description[open] .more { display: none; }
 #cpp-tabs { margin-top: 10px; padding: 0 16px; overflow-x: auto; }
 #cpp-tabs button { white-space: nowrap; }
 #cpp-dialog textarea { height: min(48vh, 480px); }
+.import-pick { display: flex; align-items: center; gap: 8px; padding: 10px 16px 0; }
+.import-pick span { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+#import-dialog textarea { height: min(32vh, 320px); }
+.import-report { margin: 0 16px 10px; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--border); max-height: 30vh; overflow-y: auto; }
+.import-report.ok { border-color: var(--ok); }
+.import-report.warn { border-color: var(--warn); background: var(--warn-soft); }
+.import-report.bad { border-color: var(--bad); background: var(--bad-soft); color: var(--bad); }
+.import-report p { margin: 0; }
+.import-report p + p { margin-top: 4px; }
+.import-report .import-summary { font-weight: 600; }
+.import-report ul { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.import-report code { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 .howto { margin: 12px 16px; padding-left: 18px; display: grid; gap: 6px; }
 .dialog h3 { margin: 4px 16px 6px; }
 .shortcut-table { margin: 0 16px 12px; border-collapse: collapse; width: calc(100% - 32px); }
@@ -564,7 +577,6 @@ details.description[open] .more { display: none; }
 }
 @media (max-width: 820px) {
   .topbar { flex-wrap: wrap; }
-  #routine-name { width: 100%; }
   .run-area { margin-left: 0; width: 100%; }
   .layout { grid-template-columns: 1fr; }
   .left { border-right: 0; }

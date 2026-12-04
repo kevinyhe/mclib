@@ -264,14 +264,23 @@ class PhysicsBridge:
                  encoder_heading=False, seed=1, tracking_mode="drive", tuning=None,
                  start_pose=(0.0, 0.0, 0.0), sim_time_limit=120.0,
                  distance_sensors=None, gps=False, wall_sensor=None, accelerometer=None,
-                 gps_latency_ms=0, gps_latency_known=False, traction="none"):
+                 gps_latency_ms=0, gps_latency_known=False, traction="none", frame=None, back_is_front=False):
+        """@p frame is what vexsim builds @p preset with: length_in, width_in
+        and mass_lb for the Override cascade robot's drives. With
+        @p back_is_front, mclib's front is the simulated chassis's back end:
+        its left side is the chassis's right side turning the other way, and
+        its heading is the chassis's plus 180 degrees."""
         from vexsim import Simulator, presets
         from vexsim.chassis import add_tracking_wheels, with_traction_wheels
         from vexsim.motor import BrakeMode, v5_5_5w
         from vexsim.sim import SimConfig
         from vexsim.units import INCH
         self.lib, self.inch = lib, INCH
-        chassis = presets.get(preset)
+        if back_is_front and (gps or accelerometer):
+            raise ValueError("a robot whose back is its front has no simulated GPS or accelerometer")
+        self.back_is_front = back_is_front
+        self.forward_sign = -1 if back_is_front else 1
+        chassis = presets.get(preset, **(frame or {}))
         if traction != "none":
             with_traction_wheels(chassis, traction)
         if tracking_mode not in TRACKING_MODES:
@@ -295,8 +304,9 @@ class PhysicsBridge:
         self.sim.imu._rng.seed(seed)
         self.sim.dynamics.locked = locked
         self.sim.dynamics.constrained = constrained
-        self.sides = [[m for unit in units for m in unit.motors] for units in
-                      (chassis.left_units(), chassis.right_units())]
+        self.side_units = ((chassis.right_units(), chassis.left_units()) if back_is_front
+                           else (chassis.left_units(), chassis.right_units()))
+        self.sides = [[m for unit in units for m in unit.motors] for units in self.side_units]
         # A side with both kinds is a three-list MotorGroup: its 5.5 W motors
         # are read on the 11 W motors' shaft and get less voltage. A side of
         # one kind is a one-list group and reads and drives as it is.
@@ -348,19 +358,20 @@ class PhysicsBridge:
         if tracking_mode != "drive" and "track_parallel" in trackers:
             vertical, horizontal = trackers["track_parallel"], trackers["track_perp"]
             lib.sim_set_trackers(2 * math.pi * vertical.radius / INCH,
-                                 -(vertical.y - chassis.cg_y) / INCH,
+                                 -self.forward_sign * (vertical.y - chassis.cg_y) / INCH,
                                  2 * math.pi * horizontal.radius / INCH,
-                                 (horizontal.x - chassis.cg_x) / INCH)
+                                 self.forward_sign * (horizontal.x - chassis.cg_x) / INCH)
             # Both wheels are on the robot (and carry its weight) in every
             # tracker mode; odometry reads only the ones the mode names.
             lib.sim_use_trackers(int(tracking_mode in ("two", "vertical")),
                                  int(tracking_mode in ("two", "horizontal")))
         elif tracking_mode == "horizontal":
             sideways = trackers["track_perp"]
-            lib.sim_set_horizontal_tracker(2 * math.pi * sideways.radius / INCH, (sideways.x - chassis.cg_x) / INCH)
+            lib.sim_set_horizontal_tracker(2 * math.pi * sideways.radius / INCH,
+                                           self.forward_sign * (sideways.x - chassis.cg_x) / INCH)
         if tuning:
             self.set_tuning(tuning)
-        if tuple(start_pose) != (0.0, 0.0, 0.0):
+        if tuple(start_pose) != (0.0, 0.0, 0.0) or back_is_front:
             self.set_pose(*start_pose)
         if distance_sensors:
             flat = (C.c_double * (3 * len(distance_sensors)))(
@@ -412,9 +423,17 @@ class PhysicsBridge:
     def set_pose(self, x, y, heading):
         if not all(math.isfinite(v) for v in (x, y, heading)):
             raise ValueError("start pose must be finite")
-        self.sim.set_pose(y * self.inch, -x * self.inch, -math.radians(heading))
-        self.last_heading = self.unwrapped_heading = -math.radians(heading)
+        theta = -math.radians(heading)
+        if self.back_is_front:
+            theta += math.pi
+        self.sim.set_pose(y * self.inch, -x * self.inch, theta)
+        self.last_heading = self.unwrapped_heading = theta
         self.lib.sim_set_pose(x, y, heading)
+
+    def mclib_heading(self, theta):
+        """mclib's heading, degrees clockwise, of the robot whose chassis faces @p theta in vexsim."""
+        heading = -math.degrees(theta)
+        return heading + 180.0 if self.back_is_front else heading
 
     def capture(self):
         estimate, truth = self.pose(), self.truth()
@@ -430,16 +449,15 @@ class PhysicsBridge:
         # Motor encoder positions are raw (not controller-tared), side RPM is
         # the mean sampled encoder RPM, current is summed winding magnitude,
         # and temperature is the hottest motor on each side.
-        frame.update(forward_speed_ips=self.sim.state.u / self.inch,
-                     lateral_speed_ips=-self.sim.state.v / self.inch,
+        frame.update(forward_speed_ips=self.forward_sign * self.sim.state.u / self.inch,
+                     lateral_speed_ips=-self.forward_sign * self.sim.state.v / self.inch,
                      yaw_rate_dps=-math.degrees(self.sim.state.r),
-                     imu_heading_deg=-math.degrees(self.sim.imu.heading),
+                     imu_heading_deg=self.mclib_heading(self.sim.imu.heading),
                      imu_rate_dps=-math.degrees(self.sim.imu.rate),
                      body_length_in=self.sim.chassis.length / self.inch,
                      body_width_in=self.sim.chassis.width / self.inch)
-        for label, units in (("left", self.sim.chassis.left_units()),
-                             ("right", self.sim.chassis.right_units())):
-            frame[f"{label}_wheel_angle_rad"] = sum(u.angle for u in units) / len(units)
+        for label, units in zip(("left", "right"), self.side_units):
+            frame[f"{label}_wheel_angle_rad"] = self.forward_sign * sum(u.angle for u in units) / len(units)
         for side, (label, motors) in enumerate(zip(("left", "right"), self.sides)):
             encoder_deg, encoder_rpm = self.side_encoders(side)
             frame.update({f"{label}_encoder_deg": encoder_deg,
@@ -449,7 +467,8 @@ class PhysicsBridge:
         for label, name, sign in (("parallel", "track_parallel", 1),
                                   ("perpendicular", "track_perp", -1)):
             unit = next((u for u in self.sim.chassis.wheel_units if u.name == name), None)
-            frame[f"{label}_tracker_in"] = (sign * self.sim.tracking[name].position * unit.radius / self.inch
+            frame[f"{label}_tracker_in"] = (sign * self.forward_sign * self.sim.tracking[name].position
+                                            * unit.radius / self.inch
                                             if self.tracking_mode != "drive" and unit is not None else None)
         values = (C.c_double * 10)(*[math.nan] * 10)
         if hasattr(self.lib, "sim_motion_telemetry"):
@@ -478,7 +497,7 @@ class PhysicsBridge:
         encoders = [self.sim.encoders[m.name] for m in motors]
         degrees = sum(math.degrees(e.position) * scale for e, scale in zip(encoders, scales)) / len(motors)
         rpm = sum(e.velocity * scale for e, scale in zip(encoders, scales)) * 30 / math.pi / len(motors)
-        return degrees, rpm
+        return self.forward_sign * degrees, self.forward_sign * rpm
 
     def write(self, side, mode, volts):
         try:
@@ -493,9 +512,10 @@ class PhysicsBridge:
                 if mode != 0:
                     motor.stop(self.modes[mode - 1])
                 elif listed:
-                    motor.set_voltage(math.trunc(self.lib.sim_volts_for_5_5w_motor(clamped) * 1000) / 1000)
+                    motor.set_voltage(self.forward_sign
+                                      * math.trunc(self.lib.sim_volts_for_5_5w_motor(clamped) * 1000) / 1000)
                 else:
-                    motor.set_voltage(volts)
+                    motor.set_voltage(self.forward_sign * volts)
         except Exception as error:
             self.exceptions.append(str(error))
             self.sim.stop_all(self.modes[1])
@@ -513,17 +533,17 @@ class PhysicsBridge:
             self.last_heading = heading
             reading = sample.contents
             reading.millis = round(self.sim.t * 1000)
-            reading.heading = -math.degrees(self.unwrapped_heading)
+            reading.heading = self.mclib_heading(self.unwrapped_heading)
             for side, name in enumerate(("left", "right")):
                 degrees, rpm = self.side_encoders(side)
                 setattr(reading, name, degrees)
                 setattr(reading, name + "_rpm", rpm)
             if self.tracking_mode != "drive" and "track_parallel" in self.sim.tracking:
-                reading.vertical = math.degrees(self.sim.tracking["track_parallel"].position)
+                reading.vertical = self.forward_sign * math.degrees(self.sim.tracking["track_parallel"].position)
             if self.tracking_mode != "drive":
                 # The perpendicular wheel rolls left-positive in vexsim;
                 # mclib's horizontal tracking measurement is right-positive.
-                reading.horizontal = -math.degrees(self.sim.tracking["track_perp"].position)
+                reading.horizontal = -self.forward_sign * math.degrees(self.sim.tracking["track_perp"].position)
             reading.current_ma = sum(abs(m.current) for m in self.sim.motors) * 1000 / len(self.sim.motors)
             reading.battery_mv = self.sim.battery.voltage * 1000
             reading.accel_right_ips2, reading.accel_forward_ips2 = (
@@ -645,7 +665,7 @@ class PhysicsBridge:
     def truth(self):
         state = self.sim.state
         # vexsim: +X forward, +Y left, CCW. mclib: +Y forward, +X right, CW.
-        return [-state.y / self.inch, state.x / self.inch, -math.degrees(state.theta)]
+        return [-state.y / self.inch, state.x / self.inch, self.mclib_heading(state.theta)]
 
     def stopped(self):
         return all(mode != 0 or volts == 0 for mode, volts in self.commands)
@@ -680,9 +700,10 @@ def box_range(truth, sensor, max_range=78.0):
     return best if best <= max_range else None
 
 
-def measure_feedforward(lib, preset, tracking_mode, cache, traction="none"):
+def measure_feedforward(lib, preset, tracking_mode, cache, traction="none", frame=None):
     """kS, kV and kA for one side of @p preset with @p traction wheels ("none",
-    "middle" or "all"), measured in the simulator.
+    "middle" or "all") and, under the Override cascade robot, its @p frame
+    (length_in, width_in, mass_lb), measured in the simulator.
 
     Holds 4 V and then 8 V on both sides for 1.5 s each and fits
     V = kS + kV * speed through the two steady speeds - the same measurement
@@ -695,11 +716,11 @@ def measure_feedforward(lib, preset, tracking_mode, cache, traction="none"):
     turning kS, kV and kA (from 4 V), with the wheel speed taken as the turn
     rate times half the effective track width.
     """
-    key = (preset, tracking_mode, traction)
+    key = (preset, tracking_mode, traction, tuple(sorted((frame or {}).items())))
     if key not in cache:
         speeds, traces = [], []
         for volts in (4.0, 8.0):
-            bridge = PhysicsBridge(lib, preset, tracking_mode=tracking_mode, traction=traction)
+            bridge = PhysicsBridge(lib, preset, tracking_mode=tracking_mode, traction=traction, frame=frame)
             bridge.run(11, timeout=1500, volts=volts)
             speeds.append(bridge.sim.state.speed / bridge.inch)
             traces.append(bridge.control_trace)
@@ -707,13 +728,13 @@ def measure_feedforward(lib, preset, tracking_mode, cache, traction="none"):
         ks = 4.0 - kv * speeds[0]
         top = (12.0 - ks) / kv
         ka = fit_acceleration_gain(traces[0], ks, kv)
-        bridge = PhysicsBridge(lib, preset, tracking_mode=tracking_mode, traction=traction)
+        bridge = PhysicsBridge(lib, preset, tracking_mode=tracking_mode, traction=traction, frame=frame)
         bridge.run(12, timeout=1500, volts=6.0)
         turn_rate = abs(bridge.sim.state.r)
         track = 2 * (6.0 - ks) / kv / turn_rate
         spin_speeds, spin_traces = [], []
         for volts in (4.0, 8.0):
-            bridge = PhysicsBridge(lib, preset, tracking_mode=tracking_mode, traction=traction)
+            bridge = PhysicsBridge(lib, preset, tracking_mode=tracking_mode, traction=traction, frame=frame)
             bridge.run(12, timeout=1500, volts=volts)
             spin_speeds.append(abs(bridge.sim.state.r) * track / 2)
             spin_traces.append([dict(t=frame["t"], left_volts=abs(frame["left_volts"]),
